@@ -65,8 +65,8 @@ Sans `DEPLOY_HOST`, les images sont publiées mais rien n'est déployé.
 | Variable | `DEPLOY_KNOWN_HOSTS` | la sortie de `ssh-keyscan <serveur>`, à vérifier |
 | Secret | `DEPLOY_SSH_KEY` | la clé privée |
 
-Les images sont en `linux/amd64`. Tant que les paquets GHCR sont privés, le serveur doit s'y connecter une fois :
-`docker login ghcr.io`, avec un jeton `read:packages`.
+Les images sont en `linux/arm64`, comme le serveur : en changer se fait dans `scripts/images.py` (`PLATFORM`) et dans le
+workflow (`runs-on` de `build`). Elles sont publiques : le serveur n'a pas besoin de s'identifier auprès de GHCR.
 
 ### Reprendre un producteur depuis son ancien dépôt
 

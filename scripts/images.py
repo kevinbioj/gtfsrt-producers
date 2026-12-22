@@ -2,7 +2,7 @@
 """Tells which images have to be built, from the content of each generator.
 
 The tag of an image is a fingerprint of all that goes into it: the files of the generator, those of the workspace crates
-it uses, its external dependencies as locked, the build profile and its Dockerfile. An image whose tag is already in the
+it uses, its external dependencies as locked, the build profile, its Dockerfile and the platform. An image whose tag is already in the
 registry is up to date.
 
 usage: images.py tags            NAME_TAG=<fingerprint> lines, for the .env file of compose
@@ -23,6 +23,8 @@ ROOT = Path(__file__).resolve().parent.parent
 REGISTRY = "ghcr.io"
 OWNER = "kevinbioj"
 PREFIX = "gtfsrt-"
+# That of the server. The workflow builds on a runner of the same architecture.
+PLATFORM = "linux/arm64"
 IGNORED = {"node_modules", "dist", "target", "data", "__pycache__", ".cache", ".state.json", ".env", ".DS_Store"}
 
 
@@ -82,6 +84,7 @@ class Workspace:
         def add_json(label, value):
             add(label, json.dumps(value, sort_keys=True).encode())
 
+        add("platform", PLATFORM.encode())
         own_dockerfile = ROOT / "generators" / generator / "Dockerfile"
         dockerfile = own_dockerfile if own_dockerfile.exists() else ROOT / "Dockerfile"
         add("Dockerfile", dockerfile.read_bytes())
@@ -139,6 +142,7 @@ def main(arguments):
                 {
                     "generator": generator,
                     "tag": tag,
+                    "platform": PLATFORM,
                     "image": f"{REGISTRY}/{OWNER}/{PREFIX}{generator}:{tag}",
                     "dockerfile": f"generators/{generator}/Dockerfile"
                     if (ROOT / "generators" / generator / "Dockerfile").exists()
