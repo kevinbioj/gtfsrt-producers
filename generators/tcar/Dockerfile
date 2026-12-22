@@ -37,5 +37,8 @@ RUN apt-get update \
 COPY --from=builder /app/target/release/gtfsrt-tcar /app/target/release/build-road-graph /usr/local/bin/
 COPY --from=admin_ui /app/dist/admin-ui/ ./dist/admin-ui/
 
+# Une « huge page » pèse jusqu'à 32 Mo sur certains serveurs ARM (pages de 16 Ko) : le noyau en gaspillerait.
+ENV MIMALLOC_ALLOW_THP=0
+
 EXPOSE 3000
 CMD ["gtfsrt-tcar"]

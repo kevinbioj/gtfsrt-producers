@@ -24,5 +24,9 @@ RUN apk add --no-cache ca-certificates
 
 COPY --from=builder /out/ ./
 
+# Huge pages are up to 32 MB each on some ARM servers (16 KB pages): one of them would often back the few megabytes that a
+# generator uses.
+ENV MIMALLOC_ALLOW_THP=0
+
 EXPOSE 3000
 ENTRYPOINT ["/app/generator"]
