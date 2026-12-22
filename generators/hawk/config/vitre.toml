@@ -1,4 +1,4 @@
-gtfs_url = "https://gtfs.bus-tracker.fr/vitre.zip"
+gtfs_url = "https://gtfs.bus-tracker.fr/035-mova.zip"
 hawk_id = "vitre"
 refresh_interval = 30
 

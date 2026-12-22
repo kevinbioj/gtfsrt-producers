@@ -20,7 +20,7 @@ use tokio::time::Instant;
 
 use crate::{pysae::Pysae, realtime::Realtime, siri::SiriClient, tcl::TclGtfs};
 
-const DEFAULT_STATIC_GTFS_URL: &str = "https://gtfs.bus-tracker.fr/tcl.zip";
+const DEFAULT_STATIC_GTFS_URL: &str = "https://gtfs.bus-tracker.fr/069-tcl.zip";
 const GTFS_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const SIRI_INTERVAL: Duration = Duration::from_secs(20);
 const PYSAE_INTERVAL: Duration = Duration::from_secs(10);

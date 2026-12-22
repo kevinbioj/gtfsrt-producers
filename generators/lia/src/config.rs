@@ -17,7 +17,7 @@ pub struct Config {
 impl Config {
     pub fn from_env() -> Result<Self> {
         Ok(Self {
-            gtfs_resource_url: env_or("GTFS_RESOURCE_URL", "https://gtfs.bus-tracker.fr/lia.zip".to_owned())?,
+            gtfs_resource_url: env_or("GTFS_RESOURCE_URL", "https://gtfs.bus-tracker.fr/076-lia.zip".to_owned())?,
             trip_updates_url: env_or(
                 "TRIP_UPDATES_URL",
                 "https://opendata.transports-lia.fr/gtfs-rt/TripUpdate.pb".to_owned(),

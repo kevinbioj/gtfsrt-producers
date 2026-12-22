@@ -1,4 +1,4 @@
-gtfs_url = "https://gtfs.bus-tracker.fr/ficibus.zip"
+gtfs_url = "https://gtfs.bus-tracker.fr/076-ficibus.zip"
 hawk_id = "fecamp"
 refresh_interval = 30
 

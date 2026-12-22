@@ -27,7 +27,7 @@ pub struct Config {
 impl Config {
     pub fn load() -> Result<Self> {
         Ok(Self {
-            gtfs_url: env_or("GTFS_RESOURCE_URL", "https://gtfs.bus-tracker.fr/nomad.zip".into())?,
+            gtfs_url: env_or("GTFS_RESOURCE_URL", "https://gtfs.bus-tracker.fr/000-nomad.zip".into())?,
             trip_updates_url: env_or(
                 "TRIP_UPDATES_URL",
                 "https://lrn.geo3d.hanoverdisplays.com/api-1.0/gtfs-rt/trip-updates".into(),

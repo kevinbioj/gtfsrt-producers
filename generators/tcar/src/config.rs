@@ -577,7 +577,7 @@ pub const SERVICE_ALERTS_URL: &str = "https://hexatransit.fr/datasets/services_r
 /// Le GTFS de tout Astuce — TCAR, TAE et TNI —, et non plus celui de la seule TCAR : les modifications
 /// se saisissent et se publient sur les lignes des trois réseaux. Ses identifiants portent tous le
 /// préfixe de leur réseau (cf. `network_of`).
-pub const STATIC_GTFS_URL: &str = "https://gtfs.bus-tracker.fr/astuce-global.zip";
+pub const STATIC_GTFS_URL: &str = "https://gtfs.bus-tracker.fr/076-astuce.zip";
 
 /// Délai accordé à une course TCAR après son départ — celui qu'annoncent les trip updates, à défaut le
 /// théorique — avant de la tenir pour non honorée faute de véhicule rattaché (cf. `MissedTrips`).

@@ -70,7 +70,7 @@ pub const SETTINGS: Settings = Settings {
     served_stops: &[],
 };
 
-pub const GTFS_URL: &str = "https://gtfs.bus-tracker.fr/lia.zip";
+pub const GTFS_URL: &str = "https://gtfs.bus-tracker.fr/076-lia.zip";
 pub const TRIP_UPDATES_URL: &str = "https://opendata.transports-lia.fr/gtfs-rt/TripUpdate.pb";
 /// Les pictogrammes des lignes, d'après Bus Tracker.
 pub const LINE_CARTRIDGES_URL: &str = "https://bus-tracker.fr/api/networks/3?withDetails=true";
