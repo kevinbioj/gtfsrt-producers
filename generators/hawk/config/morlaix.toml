@@ -1,0 +1,10 @@
+gtfs_url = "https://www.korrigo.bzh/ftp/OPENDATA/LINEOTIM_Complet.gtfs.zip"
+hawk_id = "morlaix"
+refresh_interval = 30
+
+[route]
+match = "name"
+
+[stop]
+match = "id"
+prefix = "LINEOTIM:"

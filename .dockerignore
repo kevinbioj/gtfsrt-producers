@@ -1,0 +1,15 @@
+.git
+.github
+target
+data
+docs
+env
+scripts
+*.md
+**/node_modules
+**/dist
+**/.env
+**/.cache
+**/.state.json
+**/*.osm.pbf
+**/.DS_Store

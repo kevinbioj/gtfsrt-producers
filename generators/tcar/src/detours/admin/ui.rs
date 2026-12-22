@@ -1,0 +1,84 @@
+//! L'interface elle-même : ses fichiers, et sa page.
+use std::fs;
+use std::path::Path;
+use std::sync::LazyLock;
+
+use axum::extract::Path as UrlPath;
+use axum::http::{StatusCode, Uri, header};
+use axum::response::{Html, IntoResponse, Response};
+use jiff::Timestamp;
+use regex::{NoExpand, Regex};
+
+use crate::config::ADMIN_UI_DIR;
+
+/// La page, pour toute adresse que rien d'autre ne sert : c'est l'interface qui route. Elle se relit à
+/// chaque demande : un build peut arriver pendant que le serveur tourne, et ses fichiers changent de nom.
+pub async fn page(uri: Uri) -> Response {
+    static BASE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"<base href="[^"]*"\s*/?>"#).expect("motif valide"));
+    let Ok(page) = fs::read_to_string(Path::new(ADMIN_UI_DIR).join("index.html")) else {
+        let message = "Interface absente : la construire avec « pnpm --filter web build ».";
+        return (StatusCode::SERVICE_UNAVAILABLE, message).into_response();
+    };
+    let base = format!(r#"<base href="{}" />"#, relative_root(uri.path()));
+    Html(BASE.replace(&page, NoExpand(&base)).into_owned()).into_response()
+}
+
+/// La racine de l'interface, relative à l'adresse de la page : « ./ » pour /admin/, « ../ » pour
+/// /admin/modifications/12. Relative, elle suit d'elle-même le préfixe d'un proxy — /gtfs-rt/tcar/admin
+/// —, que le producteur ne voit pas : il ne reçoit que /admin.
+fn relative_root(path: &str) -> String {
+    let rest = path.strip_prefix("/admin").unwrap_or(path);
+    match rest.matches('/').count() {
+        0 => "admin/".into(),
+        1 => "./".into(),
+        depth => "../".repeat(depth - 1),
+    }
+}
+
+/// Un fichier de l'interface ; à défaut, sa page.
+pub async fn asset(UrlPath(path): UrlPath<String>, uri: Uri) -> Response {
+    let is_plain = path.split('/').all(|part| !part.is_empty() && !part.starts_with('.') && !part.contains('\\'));
+    let file = Path::new(ADMIN_UI_DIR).join("assets").join(&path);
+    let content = if is_plain { fs::read(&file).ok() } else { None };
+    let Some(content) = content else { return page(uri).await };
+
+    let modified = fs::metadata(&file).and_then(|metadata| metadata.modified()).ok();
+    let modified = modified.and_then(|time| Timestamp::try_from(time).ok()).unwrap_or_default();
+    let headers = [
+        (header::CONTENT_TYPE, media_type(&path).to_owned()),
+        (header::LAST_MODIFIED, modified.strftime("%a, %d %b %Y %H:%M:%S GMT").to_string()),
+    ];
+    (headers, content).into_response()
+}
+
+fn media_type(path: &str) -> &'static str {
+    match path.rsplit_once('.').map_or("", |(_, extension)| extension) {
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "html" => "text/html; charset=utf-8",
+        "txt" => "text/plain; charset=utf-8",
+        "json" | "map" => "application/json",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "ico" => "image/x-icon",
+        _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_page_finds_its_root_behind_any_proxy_prefix() {
+        assert_eq!(relative_root("/admin"), "admin/");
+        assert_eq!(relative_root("/admin/"), "./");
+        assert_eq!(relative_root("/admin/modifications"), "./");
+        assert_eq!(relative_root("/admin/modifications/12"), "../");
+    }
+}

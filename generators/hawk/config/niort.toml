@@ -1,0 +1,13 @@
+gtfs_url = "https://www.pigma.org/public/opendata/nouvelle_aquitaine_mobilites/publication/ca_du_niortais-aggregated-gtfs.zip"
+hawk_id = "niort"
+refresh_interval = 30
+
+[route]
+match = "name"
+
+[stop]
+match = "code"
+
+[route.aliases]
+NAV = "NCV"
+NAVC = "NCSA"

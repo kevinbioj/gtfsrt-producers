@@ -1,0 +1,9 @@
+gtfs_url = "https://api.oura3.cityway.fr/dataflow/offre-tc/download?provider=STAR&dataFormat=GTFS&dataProfil=OPENDATA"
+hawk_id = "roanne"
+refresh_interval = 30
+
+[route]
+match = "name"
+
+[stop]
+match = "code"

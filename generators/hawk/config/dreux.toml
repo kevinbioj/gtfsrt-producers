@@ -1,0 +1,9 @@
+gtfs_url = "https://fr.ftp.opendatasoft.com/centrevaldeloire/OKINAGTFS/GTFS_AO/DREUX.zip"
+hawk_id = "linead"
+refresh_interval = 30
+
+[route]
+match = "name"
+
+[stop]
+match = "code"

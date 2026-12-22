@@ -1,0 +1,276 @@
+# Every generator. The tags of the images come from the .env file that the deployment writes next to this one; without
+# it, `docker compose build <service>` makes local images.
+name: gtfsrt
+
+services:
+  tcar:
+    image: ghcr.io/kevinbioj/gtfsrt-tcar:${TCAR_TAG:-local}
+    build:
+      context: .
+      dockerfile: generators/tcar/Dockerfile
+    container_name: gtfsrt-tcar
+    env_file:
+      - path: env/tcar.env
+        required: false
+    environment:
+      - TZ=Europe/Paris
+    ports:
+      - "127.0.0.1:50001:3000"
+    volumes:
+      - ./data/tcar/.cache:/app/.cache
+      # Must exist beforehand (`touch`): Docker would otherwise create a folder in its place.
+      - type: bind
+        source: ./data/tcar/.state.json
+        target: /app/.state.json
+        bind:
+          create_host_path: false
+    restart: unless-stopped
+
+  lia:
+    image: ghcr.io/kevinbioj/gtfsrt-lia:${LIA_TAG:-local}
+    build:
+      context: .
+      args:
+        GENERATOR: lia
+    container_name: gtfsrt-lia
+    env_file:
+      - path: env/lia.env
+        required: false
+    environment:
+      - TZ=Europe/Paris
+    ports:
+      - "127.0.0.1:50002:3000"
+    restart: unless-stopped
+
+  cts:
+    image: ghcr.io/kevinbioj/gtfsrt-cts:${CTS_TAG:-local}
+    build:
+      context: .
+      args:
+        GENERATOR: cts
+    container_name: gtfsrt-cts
+    env_file:
+      - path: env/cts.env
+        required: false
+    environment:
+      - TZ=Europe/Paris
+    ports:
+      - "127.0.0.1:50004:3000"
+    restart: unless-stopped
+
+  ficibus:
+    image: ghcr.io/kevinbioj/gtfsrt-hawk:${HAWK_TAG:-local}
+    build:
+      context: .
+      args:
+        GENERATOR: hawk
+    container_name: gtfsrt-ficibus
+    command: ["fecamp"]
+    environment:
+      - TZ=Europe/Paris
+    ports:
+      - "127.0.0.1:50005:3000"
+    restart: unless-stopped
+
+  amelys:
+    image: ghcr.io/kevinbioj/gtfsrt-hawk:${HAWK_TAG:-local}
+    build:
+      context: .
+      args:
+        GENERATOR: hawk
+    container_name: gtfsrt-amelys
+    command: ["montargis"]
+    environment:
+      - TZ=Europe/Paris
+    ports:
+      - "127.0.0.1:50007:3000"
+    restart: unless-stopped
+
+  tcl:
+    image: ghcr.io/kevinbioj/gtfsrt-tcl:${TCL_TAG:-local}
+    build:
+      context: .
+      args:
+        GENERATOR: tcl
+    container_name: gtfsrt-tcl
+    env_file:
+      - path: env/tcl.env
+        required: false
+    environment:
+      - TZ=Europe/Paris
+    ports:
+      - "127.0.0.1:50008:3000"
+    restart: unless-stopped
+
+  tango:
+    image: ghcr.io/kevinbioj/gtfsrt-tango:${TANGO_TAG:-local}
+    build:
+      context: .
+      args:
+        GENERATOR: tango
+    container_name: gtfsrt-tango
+    env_file:
+      - path: env/tango.env
+        required: false
+    environment:
+      - TZ=Europe/Paris
+    ports:
+      - "127.0.0.1:50009:3000"
+    restart: unless-stopped
+
+  chateauroux:
+    image: ghcr.io/kevinbioj/gtfsrt-hawk:${HAWK_TAG:-local}
+    build:
+      context: .
+      args:
+        GENERATOR: hawk
+    container_name: gtfsrt-chateauroux
+    command: ["chateauroux"]
+    environment:
+      - TZ=Europe/Paris
+    ports:
+      - "127.0.0.1:50010:3000"
+    restart: unless-stopped
+
+  niort:
+    image: ghcr.io/kevinbioj/gtfsrt-hawk:${HAWK_TAG:-local}
+    build:
+      context: .
+      args:
+        GENERATOR: hawk
+    container_name: gtfsrt-niort
+    command: ["niort"]
+    environment:
+      - TZ=Europe/Paris
+    ports:
+      - "127.0.0.1:50011:3000"
+    restart: unless-stopped
+
+  dreux:
+    image: ghcr.io/kevinbioj/gtfsrt-hawk:${HAWK_TAG:-local}
+    build:
+      context: .
+      args:
+        GENERATOR: hawk
+    container_name: gtfsrt-dreux
+    command: ["dreux"]
+    environment:
+      - TZ=Europe/Paris
+    ports:
+      - "127.0.0.1:50012:3000"
+    restart: unless-stopped
+
+  morlaix:
+    image: ghcr.io/kevinbioj/gtfsrt-hawk:${HAWK_TAG:-local}
+    build:
+      context: .
+      args:
+        GENERATOR: hawk
+    container_name: gtfsrt-morlaix
+    command: ["morlaix"]
+    environment:
+      - TZ=Europe/Paris
+    ports:
+      - "127.0.0.1:50014:3000"
+    restart: unless-stopped
+
+  vitre:
+    image: ghcr.io/kevinbioj/gtfsrt-hawk:${HAWK_TAG:-local}
+    build:
+      context: .
+      args:
+        GENERATOR: hawk
+    container_name: gtfsrt-vitre
+    command: ["vitre"]
+    environment:
+      - TZ=Europe/Paris
+    ports:
+      - "127.0.0.1:50015:3000"
+    restart: unless-stopped
+
+  chartres:
+    image: ghcr.io/kevinbioj/gtfsrt-chartres:${CHARTRES_TAG:-local}
+    build:
+      context: .
+      args:
+        GENERATOR: chartres
+    container_name: gtfsrt-chartres
+    environment:
+      - TZ=Europe/Paris
+    ports:
+      - "127.0.0.1:50017:3000"
+    restart: unless-stopped
+
+  dunkerque:
+    image: ghcr.io/kevinbioj/gtfsrt-dunkerque:${DUNKERQUE_TAG:-local}
+    build:
+      context: .
+      args:
+        GENERATOR: dunkerque
+    container_name: gtfsrt-dunkerque
+    environment:
+      - TZ=Europe/Paris
+    ports:
+      - "127.0.0.1:50018:3000"
+    restart: unless-stopped
+
+  limoges:
+    image: ghcr.io/kevinbioj/gtfsrt-limoges:${LIMOGES_TAG:-local}
+    build:
+      context: .
+      args:
+        GENERATOR: limoges
+    container_name: gtfsrt-limoges
+    environment:
+      - TZ=Europe/Paris
+    ports:
+      - "127.0.0.1:50019:3000"
+    restart: unless-stopped
+
+  twisto:
+    image: ghcr.io/kevinbioj/gtfsrt-twisto:${TWISTO_TAG:-local}
+    build:
+      context: .
+      args:
+        GENERATOR: twisto
+    container_name: gtfsrt-twisto
+    env_file:
+      - path: env/twisto.env
+        required: false
+    environment:
+      - TZ=Europe/Paris
+    ports:
+      - "127.0.0.1:50020:3000"
+    restart: unless-stopped
+
+  roanne:
+    image: ghcr.io/kevinbioj/gtfsrt-hawk:${HAWK_TAG:-local}
+    build:
+      context: .
+      args:
+        GENERATOR: hawk
+    container_name: gtfsrt-roanne
+    command: ["roanne"]
+    environment:
+      - TZ=Europe/Paris
+    ports:
+      - "127.0.0.1:50021:3000"
+    restart: unless-stopped
+
+  nomad3d:
+    image: ghcr.io/kevinbioj/gtfsrt-nomad3d:${NOMAD3D_TAG:-local}
+    build:
+      context: .
+      args:
+        GENERATOR: nomad3d
+    container_name: gtfsrt-nomad3d
+    env_file:
+      - path: env/nomad3d.env
+        required: false
+    environment:
+      - TZ=Europe/Paris
+    ports:
+      - "127.0.0.1:50022:3000"
+    volumes:
+      - ./data/nomad3d:/app/data
+    restart: unless-stopped

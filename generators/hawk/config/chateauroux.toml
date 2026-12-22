@@ -1,0 +1,9 @@
+gtfs_url = "https://data.chateauroux-metropole.fr/api/v2/catalog/datasets/reseau-de-bus-urbain_horizon/alternative_exports/gtfs_20260901_zip"
+hawk_id = "chateauroux"
+refresh_interval = 30
+
+[route]
+match = "name"
+
+[stop]
+match = "id"

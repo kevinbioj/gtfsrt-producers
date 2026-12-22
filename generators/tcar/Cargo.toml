@@ -1,0 +1,46 @@
+[package]
+name = "gtfsrt-tcar"
+description = "GTFS-RT data producer for TCAR (Rouen, France)"
+version = "0.2.0"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+default-run = "gtfsrt-tcar"
+
+[lib]
+name = "gtfsrt_tcar"
+path = "src/lib.rs"
+
+[[bin]]
+name = "gtfsrt-tcar"
+path = "src/main.rs"
+
+[[bin]]
+name = "build-road-graph"
+path = "src/bin/build_road_graph.rs"
+
+[dependencies]
+anthropic.workspace = true
+anyhow.workspace = true
+axum = { workspace = true, features = ["json"] }
+base64.workspace = true
+fancy-regex.workspace = true
+flate2.workspace = true
+futures-util.workspace = true
+gtfsrt-common = { workspace = true, features = ["gtfs"] }
+htmlize.workspace = true
+icu_collator.workspace = true
+icu_locale_core.workspace = true
+indexmap = { workspace = true, features = ["serde"] }
+jiff.workspace = true
+regex.workspace = true
+reqwest = { workspace = true, features = ["brotli", "deflate", "json"] }
+rusqlite.workspace = true
+rustc-hash.workspace = true
+serde = { workspace = true, features = ["rc"] }
+serde_json = { workspace = true, features = ["preserve_order", "raw_value"] }
+sha1.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+unicode-normalization.workspace = true
+zip.workspace = true

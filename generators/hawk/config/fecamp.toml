@@ -1,0 +1,12 @@
+gtfs_url = "https://gtfs.bus-tracker.fr/ficibus.zip"
+hawk_id = "fecamp"
+refresh_interval = 30
+
+[route]
+match = "name"
+
+[stop]
+match = "code"
+
+[route.aliases]
+L10 = "L1"

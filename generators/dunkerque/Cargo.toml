@@ -1,0 +1,18 @@
+[package]
+name = "gtfsrt-dunkerque"
+description = "GTFS-RT data producer for DKBus (Dunkerque, France)"
+version = "0.2.0"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+gtfsrt-common = { workspace = true, features = ["gtfs", "siri-soap"] }
+jiff = { workspace = true, features = ["serde"] }
+serde.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
