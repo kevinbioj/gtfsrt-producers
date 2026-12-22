@@ -11,6 +11,7 @@ publish = false
 # Every version is set here. Producers only choose the features they need on top of these.
 [workspace.dependencies]
 gtfsrt-common = { path = "crates/common" }
+gtfsrt-disruptions = { path = "crates/disruptions" }
 
 anthropic = "0.4.0"
 anyhow = "1.0.105"

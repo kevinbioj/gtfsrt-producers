@@ -1,24 +1,29 @@
 //! Le relevé des trip updates : ceux des sources, rapportés aux courses qui circulent vraiment, puis les
 //! courses qu'elles taisent, reconstruites depuis l'horaire théorique.
+use gtfsrt_common::gtfs_rt::{
+    FeedMessage, StopScheduleRelationship, StopTimeEvent, StopTimeUpdate, TripScheduleRelationship, TripUpdate,
+};
+use gtfsrt_disruptions::gtfs_rt::scheduled_trips::scheduled_trip_updates;
+use gtfsrt_disruptions::gtfs_rt::service_days::{
+    ServiceDay, ServiceRun, resolve_nearest_run, resolve_service_run, service_days, split_run,
+};
+use gtfsrt_disruptions::gtfs_rt::skipped_stops::{
+    CancelIndex, apply_skipped_stops, declare_cancelled, declare_no_realtime, has_skipped_stops, is_cancelled,
+};
+use gtfsrt_disruptions::gtfs_rt::static_gtfs::{
+    StaticGtfs, StopContext, canonical_stop_id, source_stop_id, start_time_of,
+};
+use gtfsrt_disruptions::network::local_id;
+use gtfsrt_disruptions::utils::collections::{Id, Map};
+use gtfsrt_disruptions::utils::time::now_seconds;
 use rustc_hash::FxHashSet;
 
 use super::run_times::{RunTimes, arrival_time, departure_time, event_time};
 use super::{Producer, is_fresh_feed, run_key};
 use crate::config::{LEGACY_BACKFILLED_STOPS, LEGACY_TAKEOVER_DELAY, REALTIME_LINES, STOP_TIME_RETENTION};
 use crate::gtfs_rt::missed_trips::{MissedReason, MissedTrip, Verdicts, deviates_from_schedule};
-use crate::gtfs_rt::proto::{FeedMessage, StopTimeEvent, StopTimeUpdate, TripUpdate, stop_schedule, trip_schedule};
-use crate::gtfs_rt::scheduled_trips::scheduled_trip_updates;
-use crate::gtfs_rt::service_days::{
-    ServiceDay, ServiceRun, resolve_nearest_run, resolve_service_run, service_days, split_run,
-};
-use crate::gtfs_rt::skipped_stops::{
-    CancelIndex, apply_skipped_stops, declare_cancelled, declare_no_realtime, has_skipped_stops, is_cancelled,
-};
-use crate::gtfs_rt::static_gtfs::{StaticGtfs, StopContext, canonical_stop_id, source_stop_id, start_time_of};
 use crate::gtfs_rt::stop_time_memory::RememberedStopTime;
-use crate::utils::collections::{Id, Map};
-use crate::utils::network::{HOME_NETWORK, local_id};
-use crate::utils::time::now_seconds;
+use crate::network::HOME_NETWORK;
 
 /// Une course annoncée par une source.
 struct SourceTrip {
@@ -73,7 +78,7 @@ impl Producer {
 
     fn collect_trip_updates(&mut self, feed: Option<FeedMessage>, legacy_feed: Option<FeedMessage>) {
         let now = now_seconds();
-        let gtfs = self.gtfs.clone();
+        let gtfs = self.disruptions.gtfs.clone();
         let healthy = is_fresh_feed(feed.as_ref(), now);
 
         self.trip_updates.clear();
@@ -129,7 +134,7 @@ impl Producer {
                 departures: &self.trip_departures,
                 days: &intake.days,
             },
-            cancel_index: &self.modification_index.cancel_index,
+            cancel_index: &self.disruptions.modification_index.cancel_index,
         };
         let evaluation = self.missed_trips.evaluate(&gtfs, &verdicts, healthy, now);
         for trip in &evaluation.detected {
@@ -148,7 +153,7 @@ impl Producer {
 
         // L'historique des voitures suit : la journée planifiée — un GTFS rechargé la réécrit —, les courses
         // qui annoncent un écart à l'horaire, celles qui manquent, celles qu'une modification annule.
-        self.history.plan(&gtfs, self.gtfs_imported_at, now);
+        self.history.plan(&gtfs, self.disruptions.gtfs_imported_at(), now);
         let deviating = intake.present_runs.iter().filter(|(_, deviates)| **deviates).map(|(run, _)| {
             let (trip_id, date) = split_run(run);
             ServiceRun { trip_id: trip_id.into(), date: date.into() }
@@ -159,7 +164,7 @@ impl Producer {
         let mut missed = self.missed_trips.list();
         missed.retain(|listed| listed.trip.reason != MissedReason::Anticipated);
         self.history.record_misses(&gtfs, &missed);
-        let cancel_index = &self.modification_index.cancel_index;
+        let cancel_index = &self.disruptions.modification_index.cancel_index;
         self.history
             .record_cancellations(|trip_id, midnight| is_cancelled(cancel_index, &gtfs, trip_id, midnight), now);
 
@@ -167,7 +172,7 @@ impl Producer {
         // flux source les ignore, l'horaire théorique les connaît (cf. `scheduled_trip_updates`).
         let scheduled = scheduled_trip_updates(
             &gtfs,
-            &self.modification_index.skip_index,
+            &self.disruptions.modification_index.skip_index,
             cancel_index,
             &intake.covered,
             |run| self.is_missed(run, now),
@@ -250,20 +255,20 @@ impl Producer {
         let schedule = trip_id.as_ref().and_then(|trip_id| gtfs.trip_stop_sequences.get(trip_id));
 
         if let Some(trip) = &mut trip_update.trip {
-            trip.schedule_relationship = Some(trip_schedule::SCHEDULED);
+            trip.schedule_relationship = Some(TripScheduleRelationship::Scheduled as i32);
             trip.trip_id = trip_id.as_ref().map(Id::to_string);
             let start_time = trip_id.as_ref().and_then(|trip_id| start_time_of(gtfs, trip_id));
             trip.start_time = start_time.or(trip.start_time.take());
             trip.start_date = run.as_ref().map(|run| run.date.to_string());
             // Le flux ne renseigne jamais le sens : sans le GTFS statique, toute course passerait pour un
             // aller et les suppressions déclarées au retour ne s'appliqueraient à rien.
-            trip.direction_id = Some(meta.map_or(0, |meta| meta.direction_id));
+            trip.direction_id = Some(meta.map_or(0, |meta| meta.direction_id as u32));
         }
 
         let route_id = trip_update.trip.as_ref().and_then(|trip| trip.route_id.clone()).unwrap_or_default();
-        let direction_id = trip_update.trip.as_ref().and_then(|trip| trip.direction_id);
+        let direction_id = trip_update.trip.as_ref().and_then(|trip| trip.direction_id).map(i64::from);
         for stop in &mut trip_update.stop_time_update {
-            stop.schedule_relationship = Some(stop_schedule::SCHEDULED);
+            stop.schedule_relationship = Some(StopScheduleRelationship::Scheduled as i32);
             // Un arrêt fusionné dans un autre, éclaté en un quai par ligne et par sens, ou remplacé course par
             // course par le quai où elle part vraiment, n'est plus celui que le GTFS donne à la course : sous
             // son ancien identifiant, il ne se rapprocherait d'aucun quai de l'horaire théorique — ni les
@@ -273,7 +278,7 @@ impl Producer {
                     route_id: Some(meta.map_or(route_id.as_str(), |meta| &meta.route_id)),
                     direction_id,
                     trip_id: trip_id.as_deref(),
-                    stop_sequence: stop.stop_sequence,
+                    stop_sequence: stop.stop_sequence.map(i64::from),
                 };
                 *stop_id = canonical_stop_id(gtfs, stop_id, context);
             }
@@ -296,7 +301,8 @@ impl Producer {
 
         let midnight =
             run.as_ref().and_then(|run| intake.days.iter().find(|day| day.date == run.date)).map(|day| day.midnight);
-        let updated_at = trip_update.timestamp.filter(|timestamp| *timestamp != 0).unwrap_or(now);
+        let updated_at =
+            trip_update.timestamp.filter(|timestamp| *timestamp != 0).map_or(now, |timestamp| timestamp as i64);
         if let (Some(run), Some(key), Some(midnight)) = (&run, &key, midnight) {
             // Ce que la course dit d'elle-même, avant que les arrêts rendus ne la complètent : un écart à
             // l'horaire théorique prouve qu'elle roule, son absence la laisse suspecte (cf. `MissedTrips`).
@@ -353,7 +359,7 @@ impl Producer {
 
         // Annulée par une modification : ce que la source en dit ne tient plus, temps réel compris.
         if let (Some(trip_id), Some(midnight)) = (&trip_id, midnight)
-            && is_cancelled(&self.modification_index.cancel_index, gtfs, trip_id, midnight)
+            && is_cancelled(&self.disruptions.modification_index.cancel_index, gtfs, trip_id, midnight)
         {
             declare_cancelled(&mut trip_update);
             self.trip_updates.insert(entity_id, trip_update);
@@ -367,7 +373,7 @@ impl Producer {
         // relevé.
         let departure = trip_id.as_ref().and_then(|trip_id| gtfs.trip_departures.get(trip_id));
         let departs_at = midnight.zip(departure).map_or(now, |(midnight, departure)| midnight + departure);
-        let skip_index = &self.modification_index.skip_index;
+        let skip_index = &self.disruptions.modification_index.skip_index;
         apply_skipped_stops(&mut trip_update, &route_id, skip_index, gtfs, midnight, departs_at);
 
         // Ligne sans vrai temps réel : on ne relaie pas ses horaires, seulement l'existence de la course
@@ -404,11 +410,11 @@ impl Producer {
                 arrival.or(departure)?;
                 let stop_id = stop.stop_id.as_deref().filter(|stop_id| !stop_id.is_empty())?.into();
                 let remembered = RememberedStopTime { stop_id, arrival, departure, keep_until: 0 };
-                Some((stop.stop_sequence.unwrap_or(0), remembered))
+                Some((stop.stop_sequence.unwrap_or(0).into(), remembered))
             })
             .collect();
 
-        let schedule = self.gtfs.trip_stop_sequences.get(trip_id);
+        let schedule = self.disruptions.gtfs.trip_stop_sequences.get(trip_id);
         let scheduled = schedule.into_iter().flat_map(|schedule| schedule.iter()).filter_map(|stop| stop.arrival);
         let passages = announced.iter().filter_map(|(_, stop)| stop.arrival.max(stop.departure));
         let end = scheduled.map(|arrival| midnight + arrival).chain(passages).max().unwrap_or(midnight);
@@ -446,9 +452,11 @@ impl Producer {
         now: i64,
         nearby: usize,
     ) {
-        let Some(schedule) = self.gtfs.trip_stop_sequences.get(trip_id) else { return };
+        let Some(schedule) = self.disruptions.gtfs.trip_stop_sequences.get(trip_id) else { return };
         let Some(first) = trip_update.stop_time_update.first() else { return };
-        let Some(index) = schedule.iter().position(|stop| Some(stop.stop_sequence) == first.stop_sequence) else {
+        let Some(index) =
+            schedule.iter().position(|stop| Some(stop.stop_sequence) == first.stop_sequence.map(i64::from))
+        else {
             return;
         };
 
@@ -472,7 +480,7 @@ impl Producer {
                 };
                 let event = |time| Some(StopTimeEvent { time, ..Default::default() });
                 Some(StopTimeUpdate {
-                    stop_sequence: Some(stop.stop_sequence),
+                    stop_sequence: Some(stop.stop_sequence as u32),
                     stop_id: Some(stop.stop_id.to_string()),
                     arrival: event(arrival),
                     departure: event(departure),
@@ -485,7 +493,7 @@ impl Producer {
     }
 
     fn report_trip_updates(&self, intake: &Intake, rebuilt: usize, paused: &str) {
-        let missed = self.missed_trips.counts(&self.gtfs, intake.now);
+        let missed = self.missed_trips.counts(&self.disruptions.gtfs, intake.now);
         let sources: Vec<String> =
             intake.source_trips.iter().map(|(network, count)| format!("{count} {network}")).collect();
         let some = |count: usize, before: &str, after: &str| match count {
@@ -575,7 +583,7 @@ fn announced_time(trip_update: &TripUpdate) -> Option<i64> {
 fn announced_departure(trip_update: &TripUpdate, origin: Option<i64>) -> Option<i64> {
     let first = trip_update.stop_time_update.first()?;
     // Le rang du premier arrêt selon l'horaire théorique, et à défaut celui que le GTFS impose.
-    if first.stop_sequence == Some(origin.unwrap_or(1)) { departure_time(first) } else { None }
+    if first.stop_sequence.map(i64::from) == Some(origin.unwrap_or(1)) { departure_time(first) } else { None }
 }
 
 /// Reporte les arrêts d'un trip update sur une autre course, d'après leur quai : la course retenue à
@@ -594,7 +602,7 @@ fn rebase_stops(gtfs: &StaticGtfs, trip_update: &mut TripUpdate, from_trip_id: &
     let mut from = 0;
     trip_update.stop_time_update.retain_mut(|update| {
         let Some(stop_id) = update.stop_id.as_deref().filter(|stop_id| !stop_id.is_empty()) else { return false };
-        let cited = source_stop_id(gtfs, stop_id, from_trip_id, update.stop_sequence);
+        let cited = source_stop_id(gtfs, stop_id, from_trip_id, update.stop_sequence.map(i64::from));
         let matched = schedule
             .iter()
             .enumerate()
@@ -602,7 +610,7 @@ fn rebase_stops(gtfs: &StaticGtfs, trip_update: &mut TripUpdate, from_trip_id: &
             .find(|(_, stop)| source_stop_id(gtfs, stop.stop_id, trip_id, Some(stop.stop_sequence)) == cited);
         let Some((index, stop)) = matched else { return false };
         from = index + 1;
-        update.stop_sequence = Some(stop.stop_sequence);
+        update.stop_sequence = Some(stop.stop_sequence as u32);
         update.stop_id = Some(stop.stop_id.to_string());
         true
     });

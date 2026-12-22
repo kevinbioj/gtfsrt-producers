@@ -1,10 +1,11 @@
-use super::static_gtfs::StaticGtfs;
-use super::stop_names::normalize_stop_name;
+use gtfsrt_disruptions::gtfs_rt::static_gtfs::StaticGtfs;
+use gtfsrt_disruptions::gtfs_rt::stop_names::normalize_stop_name;
+use gtfsrt_disruptions::utils::collections::Id;
+
 use super::verification_feed::VerifiedVehicle;
 use crate::config::{
     DEPOT_DESTINATIONS, DESTINATION_STOPS, LINE_DESTINATIONS, PULL_OUT_DESTINATIONS, PullOutDestination,
 };
-use crate::utils::collections::Id;
 
 /// Ce que le flux source annonce d'un véhicule, réduit à ce que la vérification examine.
 #[derive(Clone, Copy, Debug)]

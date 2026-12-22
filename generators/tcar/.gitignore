@@ -1,6 +1,5 @@
-dist/
-node_modules/
 .cache/
 .state.json
 .env
-*.osm.pbf
+# Là où l’interface se construisait avant d’être commune
+dist/

@@ -1,10 +1,11 @@
 use anyhow::Result;
+use gtfsrt_common::gtfs_rt::{FeedMessage, Position};
+use gtfsrt_disruptions::utils::collections::{Id, Map};
+use gtfsrt_disruptions::utils::time::{local, now_seconds};
+use prost::Message;
 
-use super::proto::{FeedMessage, Message, Position};
 use crate::config::{FEED_FETCH_TIMEOUT, VERIFICATION_STALENESS};
 use crate::http::fetch_bytes;
-use crate::utils::collections::{Id, Map};
-use crate::utils::time::{local, now_seconds};
 
 #[derive(Clone, Debug)]
 pub struct VerifiedVehicle {
@@ -52,7 +53,7 @@ pub fn read_verified_vehicles(bytes: &[u8], now_seconds: i64) -> Result<Verified
     let offset = i64::from(local(now_seconds).offset().seconds());
 
     // Feed entier périmé : la source ne republie plus, rien de ce qu'elle dit ne vérifie plus rien.
-    let published_at = feed.header.and_then(|header| header.timestamp).unwrap_or(0);
+    let published_at = feed.header.and_then(|header| header.timestamp).unwrap_or(0) as i64;
     if now_seconds - published_at > VERIFICATION_STALENESS {
         eprintln!("✘ Verification feed is stale, ignoring it.");
         return Ok(vehicles);
@@ -64,7 +65,7 @@ pub fn read_verified_vehicles(bytes: &[u8], now_seconds: i64) -> Result<Verified
         let (Some(trip), Some(position)) = (vehicle.trip, vehicle.position) else { continue };
         let Some(route_id) = filled(trip.route_id) else { continue };
 
-        let recorded_at = vehicle.timestamp.unwrap_or(0) + offset;
+        let recorded_at = vehicle.timestamp.unwrap_or(0) as i64 + offset;
         if now_seconds - recorded_at > VERIFICATION_STALENESS {
             continue;
         }
@@ -79,7 +80,7 @@ pub fn read_verified_vehicles(bytes: &[u8], now_seconds: i64) -> Result<Verified
             recorded_at,
             route_id: format!("TCAR:{route_id}").into(),
             trip_id: filled(trip.trip_id).map(Id::from),
-            direction_id: trip.direction_id.unwrap_or(0),
+            direction_id: trip.direction_id.unwrap_or(0).into(),
         };
         vehicles.insert(id.into(), verified);
     }

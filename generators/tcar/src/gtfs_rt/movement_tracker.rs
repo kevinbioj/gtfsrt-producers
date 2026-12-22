@@ -1,8 +1,9 @@
+use gtfsrt_common::gtfs_rt::Position;
+use gtfsrt_disruptions::utils::collections::{Id, Map};
+use gtfsrt_disruptions::utils::geometry::{Coordinates, coordinates_of};
 use serde::{Deserialize, Serialize};
 
-use super::proto::Position;
 use crate::config::IMMOBILITY_LIMIT;
-use crate::utils::collections::{Id, Map};
 
 /// Flux d'où vient une position. Les deux ne relèvent jamais exactement la même coordonnée pour un
 /// même véhicule : leurs empreintes ne se mélangent pas (cf. `TrackedVehicle`).
@@ -67,6 +68,12 @@ pub enum Movement {
     Frozen,
 }
 
+/// L'empreinte d'une position : ses coordonnées et son cap, écrits au plus court en double précision.
+fn signature_of(position: &Position) -> String {
+    let Coordinates { latitude, longitude } = coordinates_of(position);
+    format!("{latitude},{longitude},{}", f64::from(position.bearing.unwrap_or(0.0)))
+}
+
 /// Date les positions d'après le mouvement réellement constaté.
 ///
 /// La source réhorodate « maintenant » des véhicules qu'elle n'a plus au bout du fil : sa date ne dit
@@ -96,7 +103,15 @@ pub struct MovementTracker {
 }
 
 impl MovementTracker {
-    pub fn new(restored: Map<Id, TrackedVehicle>) -> Self {
+    pub fn new(mut restored: Map<Id, TrackedVehicle>) -> Self {
+        // L'empreinte se refait sur la position relue : un état d'avant la simple précision en porte une
+        // tirée de coordonnées plus fines, et tout le parc, véhicules éteints compris, passerait pour avoir bougé.
+        for vehicle in restored.values_mut() {
+            let Readings { astuce, cityway } = &mut vehicle.readings;
+            for reading in [astuce, cityway].into_iter().flatten() {
+                reading.signature = signature_of(&reading.position);
+            }
+        }
         Self { tracked: restored }
     }
 
@@ -120,14 +135,7 @@ impl MovementTracker {
         now_seconds: i64,
         awaiting_departure: bool,
     ) -> Movement {
-        let coordinate = |value: Option<f64>| value.unwrap_or(0.0);
-        // Rust écrit les nombres comme les empreintes déjà enregistrées : au plus court, sans « .0 ».
-        let signature = format!(
-            "{},{},{}",
-            coordinate(position.latitude),
-            coordinate(position.longitude),
-            coordinate(position.bearing)
-        );
+        let signature = signature_of(&position);
 
         let readings = &mut self.tracked.entry(vehicle_id.clone()).or_default().readings;
         // Un véhicule vu bouger sur n'importe lequel des flux est un véhicule qui roule. Sans cela, sa
@@ -143,7 +151,7 @@ impl MovementTracker {
         // ailleurs, et seulement dans ce cas : découvert par ce flux-là, il attend d'y bouger.
         let Some(previous) = slot else {
             let moved_at = last_moved_at.map(|_| timestamp);
-            *slot = Some(PositionReading { signature, position: position.clone(), moved_at });
+            *slot = Some(PositionReading { signature, position, moved_at });
             return match last_moved_at {
                 Some(_) => Movement::Moved { position, timestamp },
                 None => Movement::Unproven,
@@ -151,7 +159,7 @@ impl MovementTracker {
         };
 
         if previous.signature != signature {
-            *previous = PositionReading { signature, position: position.clone(), moved_at: Some(timestamp) };
+            *previous = PositionReading { signature, position, moved_at: Some(timestamp) };
             return Movement::Moved { position, timestamp };
         }
 
@@ -169,6 +177,36 @@ impl MovementTracker {
             return Movement::Frozen;
         }
 
-        Movement::Still { position: previous.position.clone(), timestamp: moved_at }
+        Movement::Still { position: previous.position, timestamp: moved_at }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_vehicle_at_rest_does_not_move_when_an_older_state_is_restored() {
+        // Tel qu'on l'écrivait en double précision : Astuce au plus près du simple, Cityway plus fin.
+        let state = r#"[
+            ["1", {"readings": {"astuce": {"signature": "49.44309997558594,1.0993000268936157,90",
+                "position": {"latitude": 49.44309997558594, "longitude": 1.0993000268936157, "bearing": 90}, "movedAt": 100}}}],
+            ["2", {"readings": {"cityway": {"signature": "49.443123456789,1.099323456789,0",
+                "position": {"latitude": 49.443123456789, "longitude": 1.099323456789, "bearing": 0}, "movedAt": 100}}}]
+        ]"#;
+        let restored: Vec<(Id, TrackedVehicle)> = serde_json::from_str(state).unwrap();
+        let mut tracker = MovementTracker::new(restored.into_iter().collect());
+
+        let at = |latitude: f64, longitude: f64, bearing: f32| Position {
+            latitude: Some(latitude as f32),
+            longitude: Some(longitude as f32),
+            bearing: Some(bearing),
+            ..Default::default()
+        };
+        let mut observe = |id: &str, source, position| tracker.observe(&id.into(), source, position, 200, 200, false);
+        let still = |movement| matches!(movement, Movement::Still { timestamp: 100, .. });
+        assert!(still(observe("1", PositionSource::Astuce, at(49.4431, 1.0993, 90.0))));
+        assert!(still(observe("2", PositionSource::Cityway, at(49.443123456789, 1.099323456789, 0.0))));
+        assert!(matches!(observe("2", PositionSource::Cityway, at(49.4435, 1.0993, 0.0)), Movement::Moved { .. }));
     }
 }

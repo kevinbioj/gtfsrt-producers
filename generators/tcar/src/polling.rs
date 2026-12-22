@@ -4,44 +4,41 @@ use std::time::Duration;
 
 use anyhow::Result;
 use futures_util::future::join_all;
+use gtfsrt_common::gtfs_rt::{FeedEntity, FeedMessage, TripDescriptor};
 use gtfsrt_common::runtime::{compute, release_memory};
+use gtfsrt_disruptions::Host;
+use gtfsrt_disruptions::gtfs_rt::gtfs_files::GtfsArchive;
+use gtfsrt_disruptions::gtfs_rt::service_alerts::{self, SourceAlert, read_alerts};
+use gtfsrt_disruptions::gtfs_rt::static_gtfs::{StaticGtfs, StopContext, canonical_stop_id, read_gtfs, start_time_of};
+use gtfsrt_disruptions::network::Networks;
+use gtfsrt_disruptions::tasks::{analyze_alerts, poll_line_cartridges, unpublish_alerts};
+use gtfsrt_disruptions::utils::time::now_seconds;
+use prost::Message;
 use tokio::sync::Mutex;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
-use tokio::time::{Instant, Interval, MissedTickBehavior, interval, interval_at, sleep};
+use tokio::time::{Instant, Interval, MissedTickBehavior, interval, interval_at};
 
-use crate::ai::analyze_alert::request_analyses;
 use crate::app::App;
 use crate::config::{
     ALERTS_POLL_INTERVAL, FEED_FETCH_TIMEOUT, GTFS_CHECK_INTERVAL, LEGACY_GTFS_URL, LEGACY_TRIP_UPDATES_URL,
-    LINE_CARTRIDGES_INTERVAL, LINE_CARTRIDGES_URL, RELAYED_NETWORKS, SERVICE_ALERTS_URL, STATIC_GTFS_URL,
-    TRIP_UPDATES_INTERVAL, TRIP_UPDATES_URL, VEHICLE_MONITORING_INTERVAL, VEHICLE_MONITORING_URL,
-    VEHICLE_POSITIONS_INTERVAL, VEHICLE_POSITIONS_URL, VEHICLES_INTERVAL, VEHICLES_URL, VERIFICATION_FEED_INTERVAL,
-    VERIFICATION_FEED_URL,
+    LINE_CARTRIDGES_URL, RELAYED_NETWORKS, SERVICE_ALERTS_URL, STATIC_GTFS_URL, TRIP_UPDATES_INTERVAL,
+    TRIP_UPDATES_URL, VEHICLE_MONITORING_INTERVAL, VEHICLE_MONITORING_URL, VEHICLE_POSITIONS_INTERVAL,
+    VEHICLE_POSITIONS_URL, VEHICLES_INTERVAL, VEHICLES_URL, VERIFICATION_FEED_INTERVAL, VERIFICATION_FEED_URL,
 };
-use crate::detours::line_cartridges::load_line_cartridges;
-use crate::gtfs_rt::gtfs_files::GtfsArchive;
 use crate::gtfs_rt::legacy_gtfs::{LegacyTrips, read_legacy_gtfs};
-use crate::gtfs_rt::proto::{FeedMessage, Message, TripDescriptor};
 use crate::gtfs_rt::relayed_networks::{RelayContext, fetch_trip_updates, fetch_vehicle_positions};
-use crate::gtfs_rt::service_alerts::{self, read_alerts};
-use crate::gtfs_rt::static_gtfs::{StaticGtfs, StopContext, canonical_stop_id, read_gtfs, start_time_of};
 use crate::gtfs_rt::vehicle_fleet::load_vehicle_fleet;
 use crate::gtfs_rt::vehicle_monitoring::VehicleMonitoring;
 use crate::gtfs_rt::vehicle_occupancy::load_occupancies;
 use crate::gtfs_rt::verification_feed::load_verified_vehicles;
-use crate::http::{fetch_archive, fetch_bytes, fetch_signature};
+use crate::http::{CLIENT, fetch_archive, fetch_bytes, fetch_signature};
 use crate::producer::Sources;
-use crate::utils::time::now_seconds;
 
 /// Le rythme des jauges de remplissage.
 const OCCUPANCIES_INTERVAL: Duration = Duration::from_secs(30);
 /// L'avance sur les positions des sources qu'elles croisent.
 const LEAD_OVER_POSITIONS: Duration = Duration::from_secs(1);
-/// Le délai avant de retenter une dépublication programmée qui a échoué.
-const UNPUBLICATION_RETRY: Duration = Duration::from_secs(60);
-/// La plus longue attente d'une dépublication programmée : l'horloge peut être remise à l'heure entre-temps.
-const UNPUBLICATION_CHECK: Duration = Duration::from_secs(3_600);
 
 /// Ce qu'il faut retenir du démarrage pour la suite des relevés.
 pub struct Watch {
@@ -93,7 +90,7 @@ pub fn start(app: &Arc<App>, watch: Watch) -> JoinSet<()> {
     tasks.spawn(poll_monitoring(app.clone(), monitoring));
     tasks.spawn(poll_fleet(app.clone()));
     tasks.spawn(poll_occupancies(app.clone()));
-    tasks.spawn(poll_line_cartridges(app.clone()));
+    tasks.spawn(poll_line_cartridges(app.clone(), CLIENT.clone(), LINE_CARTRIDGES_URL));
     tasks
 }
 
@@ -166,7 +163,7 @@ async fn poll_trip_updates(app: &App) {
 /// Le GTFS-RT publié à cette adresse, ou `None` s'il n'a pas pu être relevé — y compris dans les
 /// `FEED_FETCH_TIMEOUT` : la borne couvre la réponse entière, corps compris.
 async fn fetch_feed(url: &str, label: &str) -> Option<FeedMessage> {
-    let feed = fetch_bytes(url, FEED_FETCH_TIMEOUT).await.and_then(|bytes| FeedMessage::decode(&bytes));
+    let feed = fetch_bytes(url, FEED_FETCH_TIMEOUT).await.and_then(|bytes| Ok(FeedMessage::decode(&*bytes)?));
     feed.inspect_err(|cause| eprintln!("✘ {label} fetch failed: {cause:#}")).ok()
 }
 
@@ -180,7 +177,7 @@ async fn poll_alerts(app: Arc<App>, analysis_wanted: Arc<Notify>) {
         println!("➔ Fetching service alerts.");
         let (gtfs, previous) = {
             let producer = app.producer();
-            (producer.gtfs.clone(), producer.alerts.header_timestamp())
+            (producer.disruptions.gtfs.clone(), producer.disruptions.alerts.header_timestamp())
         };
         if gtfs.stop_name_index.is_empty() {
             eprintln!("✘ Static GTFS unavailable — skipping service alerts.");
@@ -188,9 +185,15 @@ async fn poll_alerts(app: Arc<App>, analysis_wanted: Arc<Notify>) {
         }
 
         let feed = fetch_bytes(SERVICE_ALERTS_URL, service_alerts::FETCH_TIMEOUT).await;
-        match feed.and_then(|feed| read_alerts(&feed, &gtfs, previous)) {
-            Ok(snapshot) => {
-                app.producer().receive_alerts(snapshot);
+        match feed.and_then(|feed| Ok(FeedMessage::decode(&*feed)?)) {
+            Ok(feed) => {
+                let timestamp =
+                    feed.header.as_ref().and_then(|header| header.timestamp).map(|timestamp| timestamp as i64);
+                if let Some(timestamp) = timestamp.filter(|_| timestamp == previous) {
+                    println!("✓ Service alerts unchanged (feed {timestamp}) — re-evaluating periods.");
+                }
+                let alerts = feed.entity.into_iter().filter_map(source_alert);
+                app.producer().receive_alerts(read_alerts(alerts, &gtfs, timestamp));
                 analysis_wanted.notify_one();
             }
             Err(cause) => eprintln!("✘ Failed to load service alerts! {cause:#}"),
@@ -198,57 +201,27 @@ async fn poll_alerts(app: Arc<App>, analysis_wanted: Arc<Notify>) {
     }
 }
 
-/// Analyse chaque relevé d'infos trafic. Un appel à l'IA peut durer plus que la ronde : un relevé publié
-/// entre-temps est alors analysé à son tour, et l'analyse de l'ancien ne vaut plus que pour le cache.
-async fn analyze_alerts(app: Arc<App>, analysis_wanted: Arc<Notify>) {
-    loop {
-        analysis_wanted.notified().await;
-        let (revision, missing) = {
-            let producer = app.producer();
-            let (revision, inputs) = producer.alerts.inputs();
-            (revision, producer.analysis_cache.missing(&inputs))
-        };
-        let analyses = if missing.is_empty() { Default::default() } else { request_analyses(&missing).await };
-
-        let mut producer = app.producer();
-        producer.analysis_cache.store(&missing, analyses);
-        producer.alerts_analyzed(revision);
-    }
-}
-
-/// Arme la dépublication programmée la plus proche des infos trafic créées à la main : à l'échéance, elle
-/// sort du flux et repasse en brouillon (cf. `unpublish_due`), et ce qu'elle activait cesse. Une minuterie
-/// à la seconde plutôt qu'une ronde : un client qui interroge avec If-Modified-Since doit voir le flux
-/// changer dès l'échéance. Une échéance lointaine se réarme en route (cf. `UNPUBLICATION_CHECK`).
-async fn unpublish_alerts(app: Arc<App>) {
-    let changed = app.producer().unpublication_changed.clone();
-    loop {
-        let next = app.producer().next_unpublication();
-        let delay = next.map_or(UNPUBLICATION_CHECK, until).min(UNPUBLICATION_CHECK);
-        tokio::select! {
-            () = sleep(delay) => {}
-            () = changed.notified() => continue,
-        }
-        let unpublished = app.producer().unpublish_due();
-        if let Err(cause) = unpublished {
-            // L'échéance reste due : se réarmer tout de suite tournerait en boucle.
-            eprintln!("✘ Scheduled unpublication failed, retrying in a minute: {cause:#}");
-            sleep(UNPUBLICATION_RETRY).await;
-        }
-    }
-}
-
-/// Le temps qui reste jusqu'à un instant, en secondes epoch.
-fn until(seconds: i64) -> Duration {
-    let elapsed = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
-    Duration::from_secs(seconds.max(0).unsigned_abs()).saturating_sub(elapsed)
+/// Une info trafic du flux amont.
+fn source_alert(entity: FeedEntity) -> Option<SourceAlert> {
+    // Le flux préfixe depuis peu ses identifiants d'un « alert: » (« alert:315 ») : on l'ôte dès la
+    // lecture, pour que l'alerte garde l'identifiant que citent déjà la base, le cache d'analyse et
+    // les quais desservis (cf. `SERVED_STOPS`).
+    let id = entity.id.unwrap_or_default();
+    let id = id.strip_prefix("alert:").unwrap_or(&id).to_owned();
+    // La période active du flux amont est sa fenêtre de publication — des mois, souvent jusqu'à la
+    // fin de l'année —, et non celle de la perturbation : c'est la période de communication reçue.
+    // Celle qui se republie, et la période d'impact, se déduisent de l'analyse (cf.
+    // `published_periods`).
+    let mut alert = *entity.alert?;
+    alert.communication_period = alert.active_period.clone();
+    Some(SourceAlert { id, alert, periods: Vec::new() })
 }
 
 // --- GTFS
 
 async fn load_gtfs() -> Option<(StaticGtfs, Option<String>)> {
     println!("➔ Fetching static GTFS.");
-    let loaded = load_archive(STATIC_GTFS_URL, read_gtfs).await;
+    let loaded = load_archive(STATIC_GTFS_URL, |archive| read_gtfs(archive, Networks::Prefixed)).await;
     loaded.inspect_err(|cause| eprintln!("✘ Failed to load static GTFS! {cause:#}")).ok()
 }
 
@@ -313,7 +286,7 @@ impl RelayContext for PublishedGtfs {
         let meta = trip_id.and_then(|trip_id| self.0.trips.get(trip_id));
         let context = StopContext {
             route_id: meta.map(|meta| &*meta.route_id).or_else(|| trip?.route_id.as_deref()),
-            direction_id: meta.map(|meta| meta.direction_id).or_else(|| trip?.direction_id),
+            direction_id: meta.map(|meta| meta.direction_id).or_else(|| trip?.direction_id.map(i64::from)),
             trip_id,
             stop_sequence,
         };
@@ -337,7 +310,7 @@ async fn poll_relayed_positions(app: Arc<App>) {
         join_all(RELAYED_NETWORKS.iter().map(async |network| {
             let feed = fetch_vehicle_positions(network).await;
             let mut producer = app.producer();
-            let context = PublishedGtfs(producer.gtfs.clone());
+            let context = PublishedGtfs(producer.disruptions.gtfs.clone());
             producer.relayed_networks.receive_vehicle_positions(network, feed, &context, now_seconds());
         }))
         .await;
@@ -398,16 +371,5 @@ async fn poll_occupancies(app: Arc<App>) {
         let mut producer = app.producer();
         producer.occupancies.record(statuses, now);
         producer.occupancies.prune(now);
-    }
-}
-
-/// Rien qu'une affaire d'affichage : on ne les attend pas pour démarrer.
-async fn poll_line_cartridges(app: Arc<App>) {
-    let mut ticks = every(LINE_CARTRIDGES_INTERVAL);
-    loop {
-        ticks.tick().await;
-        if let Some(cartridges) = load_line_cartridges(LINE_CARTRIDGES_URL).await {
-            app.producer().cartridges = cartridges;
-        }
     }
 }

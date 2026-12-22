@@ -1,11 +1,12 @@
 use anyhow::{Context, Result};
+use gtfsrt_common::gtfs_rt::{FeedMessage, TripDescriptor, TripUpdate, VehicleDescriptor, VehiclePosition};
+use gtfsrt_disruptions::utils::collections::Map;
+use prost::Message;
 use rustc_hash::FxHashMap;
 
-use super::proto::{FeedMessage, Message, TripDescriptor, TripUpdate, VehicleDescriptor, VehiclePosition};
 use super::relayed_block_locks::RelayedBlockLocks;
 use crate::config::{FEED_FETCH_TIMEOUT, VEHICLE_STALENESS};
 use crate::http::fetch_bytes;
-use crate::utils::collections::Map;
 
 #[derive(Debug)]
 pub struct RelayedNetwork {
@@ -99,7 +100,7 @@ impl RelayedNetworks {
         self.networks
             .iter()
             .filter_map(|network| {
-                let feed = FeedMessage::decode(self.trip_feeds.get(network.provider)?).ok()?;
+                let feed = FeedMessage::decode(&**self.trip_feeds.get(network.provider)?).ok()?;
 
                 // Le véhicule qu'on a tenu à l'écart d'une course n'y est pas davantage nommé ici.
                 let mut trip_updates = relay_trip_updates(network, feed);
@@ -124,7 +125,7 @@ impl RelayedNetworks {
             .iter()
             .filter_map(|network| self.vehicle_positions.get(network.provider))
             .flatten()
-            .filter(move |(_, vehicle)| now_seconds - vehicle.timestamp.unwrap_or(0) <= VEHICLE_STALENESS)
+            .filter(move |(_, vehicle)| now_seconds - vehicle.timestamp.unwrap_or(0) as i64 <= VEHICLE_STALENESS)
     }
 }
 
@@ -144,7 +145,7 @@ pub async fn fetch_trip_updates(network: &RelayedNetwork) -> Option<Vec<u8>> {
 
 async fn load_feed(url: &str) -> Result<(Vec<u8>, FeedMessage)> {
     let bytes = fetch_bytes(url, FEED_FETCH_TIMEOUT).await?;
-    let message = FeedMessage::decode(&bytes).context("unreadable feed")?;
+    let message = FeedMessage::decode(&*bytes).context("unreadable feed")?;
     Ok((bytes, message))
 }
 
@@ -238,7 +239,7 @@ fn relay_vehicle_positions(
         }
         if let Some(stop_id) = vehicle.stop_id.as_deref().filter(|stop_id| !stop_id.is_empty()) {
             // Un rang que la source tait vaut 0, sa valeur par défaut.
-            let sequence = Some(vehicle.current_stop_sequence.unwrap_or(0));
+            let sequence = Some(vehicle.current_stop_sequence.unwrap_or(0).into());
             let stop_id = with_prefix(provider, stop_id);
             vehicle.stop_id = Some(context.canonical_stop_id(&stop_id, vehicle.trip.as_ref(), sequence));
         }

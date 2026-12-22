@@ -1,12 +1,10 @@
-pub mod ai;
+pub mod admin;
 pub mod app;
 pub mod config;
-pub mod detours;
 pub mod gtfs_rt;
 pub mod http;
+pub mod network;
 pub mod polling;
 pub mod producer;
-pub mod routing;
 pub mod server;
 pub mod state_cache;
-pub mod utils;

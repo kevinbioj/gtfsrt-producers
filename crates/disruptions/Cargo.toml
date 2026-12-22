@@ -1,0 +1,40 @@
+[package]
+name = "gtfsrt-disruptions"
+description = "Management of the disruptions of a network: service alerts, detours, provisional stops and their administration"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "build-road-graph"
+path = "src/bin/build_road_graph.rs"
+
+[dependencies]
+anthropic.workspace = true
+anyhow.workspace = true
+axum = { workspace = true, features = ["json"] }
+base64.workspace = true
+fancy-regex.workspace = true
+flate2.workspace = true
+futures-util.workspace = true
+gtfsrt-common = { workspace = true, features = ["gtfs"] }
+htmlize.workspace = true
+icu_collator.workspace = true
+icu_locale_core.workspace = true
+indexmap = { workspace = true, features = ["serde"] }
+jiff.workspace = true
+regex.workspace = true
+reqwest = { workspace = true, features = ["json"] }
+rusqlite.workspace = true
+rustc-hash.workspace = true
+serde = { workspace = true, features = ["rc"] }
+serde_json = { workspace = true, features = ["preserve_order", "raw_value"] }
+sha1.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+unicode-normalization.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

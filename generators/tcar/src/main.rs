@@ -1,12 +1,13 @@
 //! Le producteur GTFS-RT de TCAR.
 use anyhow::{Context, Result};
 use gtfsrt_common::runtime::{self, listen};
-
+use gtfsrt_disruptions::config::{ROAD_GRAPH_PATH, admin_credentials};
+use gtfsrt_disruptions::detours::admin::admin_routes;
+use gtfsrt_disruptions::routing::road_graph::RoadGraphHandle;
+use gtfsrt_tcar::admin;
 use gtfsrt_tcar::app::App;
-use gtfsrt_tcar::config::{ROAD_GRAPH_PATH, admin_credentials, load_env_file};
-use gtfsrt_tcar::detours::admin::admin_routes;
+use gtfsrt_tcar::config::load_env_file;
 use gtfsrt_tcar::producer::Producer;
-use gtfsrt_tcar::routing::road_graph::RoadGraphHandle;
 use gtfsrt_tcar::{polling, server};
 
 const BANNER: &str = r" ,----.,--------.,------.,---.        ,------.,--------. ,--------.,-----.  ,---.  ,------.
@@ -28,7 +29,7 @@ async fn run() -> Result<()> {
     let mut router = server::public_routes(app.clone());
     // Protégée par son propre mot de passe, l'administration échappe au limiteur des endpoints publics.
     if let Some((username, password)) = admin_credentials() {
-        router = router.merge(admin_routes(app.clone(), username, password));
+        router = router.merge(admin_routes(app.clone(), username, password, admin::sections()));
         println!("➔ Detour administration mounted on /admin.");
     } else {
         eprintln!("✘ ADMIN_USERNAME/ADMIN_PASSWORD missing — detour administration not mounted.");

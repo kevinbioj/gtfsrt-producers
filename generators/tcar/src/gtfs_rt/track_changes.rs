@@ -1,8 +1,7 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+use prost::Message;
 use rustc_hash::FxHashMap;
-
-use super::proto::Message;
 
 struct Clock {
     digest: u64,
@@ -53,7 +52,7 @@ pub struct Digest {
 impl Digest {
     pub fn add(&mut self, id: &str, message: &impl Message) {
         self.buffer.clear();
-        message.encode(&mut self.buffer);
+        message.encode(&mut self.buffer).expect("un tampon en mémoire s'agrandit à la demande");
         id.hash(&mut self.hasher);
         self.buffer.hash(&mut self.hasher);
     }
@@ -62,7 +61,7 @@ impl Digest {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gtfs_rt::proto::TripUpdate;
+    use gtfsrt_common::gtfs_rt::TripUpdate;
 
     #[test]
     fn dates_only_move_with_the_content() {

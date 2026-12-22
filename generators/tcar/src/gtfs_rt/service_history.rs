@@ -2,22 +2,22 @@ use std::cmp::Reverse;
 use std::path::Path;
 
 use anyhow::Result;
+use gtfsrt_disruptions::gtfs_rt::service_days::{ServiceDay, ServiceRun, service_days};
+use gtfsrt_disruptions::gtfs_rt::static_gtfs::{StaticGtfs, course_key};
+use gtfsrt_disruptions::gtfs_rt::trip_schedules::{Schedule, TripStop};
+use gtfsrt_disruptions::network::local_id;
+use gtfsrt_disruptions::utils::collate::by_number;
+use gtfsrt_disruptions::utils::collections::{Id, Map, Set};
+use gtfsrt_disruptions::utils::sqlite::{self, Migration};
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Serialize;
 
 use super::missed_trips::{ListedMissedTrip, MissedReason, MissedTripSchedule, schedule_of};
-use super::service_days::{ServiceDay, ServiceRun, service_days};
-use super::static_gtfs::{StaticGtfs, course_key};
-use super::trip_schedules::{Schedule, TripStop};
 use crate::config::{
     HISTORY_LIVE_WINDOW, HISTORY_OBSERVATION_SLACK, HISTORY_PASSAGE_GAP, HISTORY_PASSAGE_JUMP, HISTORY_WRITE_INTERVAL,
 };
-use crate::utils::collate::by_number;
-use crate::utils::collections::{Id, Map, Set};
-use crate::utils::network::local_id;
-use crate::utils::sqlite::{self, Migration};
 
 /// Les journées de service que l'historique tient prévues d'avance : la veille, dont les courses
 /// d'après minuit roulent encore, le jour, et le lendemain, dont les premières courses s'attendent

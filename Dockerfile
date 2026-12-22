@@ -1,4 +1,4 @@
-# Every generator but tcar, which has its own: docker build --build-arg GENERATOR=chartres .
+# Every generator but those that manage their disruptions (cf. crates/disruptions/Dockerfile): docker build --build-arg GENERATOR=chartres .
 FROM rust:1.100-alpine AS builder
 ARG GENERATOR
 WORKDIR /app

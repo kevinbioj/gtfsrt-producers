@@ -1,12 +1,12 @@
 use std::sync::LazyLock;
 
+use gtfsrt_common::gtfs_rt::{VehiclePosition, WheelchairAccessible};
+use gtfsrt_disruptions::utils::collections::{Id, Map};
 use regex::Regex;
 use serde::Deserialize;
 
-use super::proto::{VehiclePosition, wheelchair};
 use crate::config::TEOR_ROUTES;
 use crate::http::fetch_json;
-use crate::utils::collections::{Id, Map};
 
 /// Un véhicule du parc, réduit à ce que la publication en exploite. `None` : la source ne sait pas.
 #[derive(Clone, Debug, PartialEq)]
@@ -44,8 +44,11 @@ impl VehicleFleet {
         let route_id = position.trip.as_ref().and_then(|trip| trip.route_id.as_deref()).unwrap_or("");
         let teor_accessible = vehicle.teor_accessible.filter(|_| TEOR_ROUTES.contains(&route_id));
         if let Some(accessible) = teor_accessible.or(vehicle.wheelchair_accessible) {
-            descriptor.wheelchair_accessible =
-                Some(if accessible { wheelchair::WHEELCHAIR_ACCESSIBLE } else { wheelchair::WHEELCHAIR_INACCESSIBLE });
+            descriptor.wheelchair_accessible = Some(if accessible {
+                WheelchairAccessible::WheelchairAccessible as i32
+            } else {
+                WheelchairAccessible::WheelchairInaccessible as i32
+            });
         }
         if vehicle.license_plate.is_some() {
             descriptor.license_plate = vehicle.license_plate.clone();
@@ -91,7 +94,7 @@ fn index_fleet(records: Vec<VehicleRecord>) -> VehicleFleet {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gtfs_rt::proto::{TripDescriptor, VehicleDescriptor};
+    use gtfsrt_common::gtfs_rt::{TripDescriptor, VehicleDescriptor};
 
     #[test]
     fn teor_platforms_come_first_on_teor_lines() {
@@ -112,8 +115,11 @@ mod tests {
             let vehicle = position.vehicle.unwrap();
             (vehicle.wheelchair_accessible, vehicle.license_plate)
         };
-        assert_eq!(described("TCAR:3101", "TCAR:91"), (Some(wheelchair::WHEELCHAIR_INACCESSIBLE), None));
-        assert_eq!(described("TCAR:3101", "TCAR:41"), (Some(wheelchair::WHEELCHAIR_ACCESSIBLE), None));
+        assert_eq!(
+            described("TCAR:3101", "TCAR:91"),
+            (Some(WheelchairAccessible::WheelchairInaccessible as i32), None)
+        );
+        assert_eq!(described("TCAR:3101", "TCAR:41"), (Some(WheelchairAccessible::WheelchairAccessible as i32), None));
         assert_eq!(described("TAE:141", "TAE:A"), (None, Some("AB-123-CD".into())));
     }
 }

@@ -1,17 +1,17 @@
 use std::sync::Arc;
 
+use gtfsrt_common::gtfs_rt::{Position, VehiclePosition, VehicleStopStatus};
+use gtfsrt_disruptions::detours::itinerary::{DetourItineraries, ItineraryStop, detoured_run};
+use gtfsrt_disruptions::gtfs_rt::static_gtfs::StaticGtfs;
+use gtfsrt_disruptions::gtfs_rt::trip_schedules::Schedule;
+use gtfsrt_disruptions::utils::collections::{Id, Map};
+use gtfsrt_disruptions::utils::geometry::{Polyline, Window, coordinates_of, project_on_shape};
 use serde::{Deserialize, Serialize};
 
-use super::proto::{Position, VehiclePosition, stop_status};
-use super::static_gtfs::StaticGtfs;
-use super::trip_schedules::Schedule;
 use crate::config::{
     INCOMING_AT_RADIUS, MAX_SHAPE_OFFSET, MAX_VEHICLE_SPEED, MIN_PROJECTION_REACH, PROJECTION_BACKTRACK,
     STOPPED_AT_RADIUS,
 };
-use crate::detours::itinerary::{DetourItineraries, ItineraryStop, detoured_run};
-use crate::utils::collections::{Id, Map};
-use crate::utils::geometry::{Coordinates, Polyline, Window, project_on_shape};
 
 /// Où en est un véhicule sur sa course, tel que le feed l'annoncera.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -21,13 +21,13 @@ pub struct VehicleLocation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_stop_sequence: Option<i64>,
     pub stop_id: Id,
-    pub current_status: i64,
+    pub current_status: i32,
 }
 
 impl VehicleLocation {
     /// Pose le prochain arrêt sur l'entrée du véhicule.
     pub fn apply(self, entity: &mut VehiclePosition) {
-        entity.current_stop_sequence = self.current_stop_sequence;
+        entity.current_stop_sequence = self.current_stop_sequence.map(|sequence| sequence as u32);
         entity.stop_id = Some(self.stop_id.to_string());
         entity.current_status = Some(self.current_status);
     }
@@ -112,14 +112,13 @@ impl VehicleLocator {
         let previous = self.located.get(vehicle_id).filter(|previous| *previous.trip_id == *trip_id);
         let remembered = || previous.map(|previous| previous.location.clone());
 
-        let (latitude, longitude) = (position.latitude.unwrap_or(0.0), position.longitude.unwrap_or(0.0));
         // Course absente du GTFS statique, ou tracé introuvable : rien sur quoi projeter.
         let Some(route) = route_of(gtfs, itineraries, trip_id, now_seconds).filter(Route::is_served) else {
             return remembered();
         };
 
         let window = plausible_window(previous, route.shape_key, now_seconds);
-        let projection = project_on_shape(route.shape, Coordinates { latitude, longitude }, window);
+        let projection = project_on_shape(route.shape, coordinates_of(position), window);
 
         // Loin de son tracé : le véhicule est dévié, son relevé est aberrant, ou la course qu'on lui
         // prête n'est pas la sienne. Le prochain arrêt qu'on en tirerait ne voudrait rien dire.
@@ -228,11 +227,11 @@ fn next_stop(stops: &RouteStops, distance: f64) -> Option<VehicleLocation> {
 
     let remaining = at - distance;
     let current_status = if remaining <= STOPPED_AT_RADIUS {
-        stop_status::STOPPED_AT
+        VehicleStopStatus::StoppedAt as i32
     } else if remaining <= INCOMING_AT_RADIUS {
-        stop_status::INCOMING_AT
+        VehicleStopStatus::IncomingAt as i32
     } else {
-        stop_status::IN_TRANSIT_TO
+        VehicleStopStatus::InTransitTo as i32
     };
     Some(VehicleLocation { current_stop_sequence: stop_sequence, stop_id: stop_id.clone(), current_status })
 }

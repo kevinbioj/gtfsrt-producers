@@ -2,6 +2,7 @@ use std::fs;
 use std::hash::Hash;
 use std::io::ErrorKind;
 
+use gtfsrt_disruptions::utils::collections::{Id, Map};
 use serde::de::DeserializeOwned;
 use serde::{Serialize, Serializer};
 use serde_json::Value;
@@ -12,7 +13,6 @@ use crate::gtfs_rt::movement_tracker::TrackedVehicle;
 use crate::gtfs_rt::stop_time_memory::RememberedRun;
 use crate::gtfs_rt::vehicle_locator::LocatedVehicle;
 use crate::gtfs_rt::vehicle_registry::RegisteredVehicle;
-use crate::utils::collections::{Id, Map};
 
 /// Tout ce que le producteur sait et que personne d'autre ne saurait lui redire, relu : le mouvement
 /// qu'il a constaté, ce qu'il a publié, où il a situé chaque véhicule, les horaires que les sources ont

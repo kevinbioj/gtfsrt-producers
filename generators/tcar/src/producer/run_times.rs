@@ -1,13 +1,14 @@
 //! Les horaires des courses, sur leur journée de service : ce que le GTFS en prévoit, et ce que les trip
 //! updates en annoncent.
+use gtfsrt_common::gtfs_rt::{StopTimeEvent, StopTimeUpdate, TripUpdate};
+use gtfsrt_disruptions::gtfs_rt::service_days::{ServiceDay, ServiceRun};
+use gtfsrt_disruptions::gtfs_rt::static_gtfs::StaticGtfs;
+use gtfsrt_disruptions::network::local_id;
+use gtfsrt_disruptions::utils::collections::Map;
 use rustc_hash::FxHashMap;
 
 use crate::config::RUN_OVER_MARGIN;
-use crate::gtfs_rt::proto::{StopTimeEvent, StopTimeUpdate, TripUpdate};
-use crate::gtfs_rt::service_days::{ServiceDay, ServiceRun};
-use crate::gtfs_rt::static_gtfs::StaticGtfs;
-use crate::utils::collections::Map;
-use crate::utils::network::{HOME_NETWORK, local_id};
+use crate::network::HOME_NETWORK;
 
 /// L'heure qu'annonce un passage : `None` s'il n'est pas décrit, 0 s'il l'est sans heure.
 pub fn event_time(event: &Option<StopTimeEvent>) -> Option<i64> {

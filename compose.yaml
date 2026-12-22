@@ -16,7 +16,9 @@ services:
     image: ghcr.io/kevinbioj/gtfsrt-tcar:${TCAR_TAG:-local}
     build:
       context: .
-      dockerfile: generators/tcar/Dockerfile
+      dockerfile: crates/disruptions/Dockerfile
+      args:
+        GENERATOR: tcar
     container_name: gtfsrt-tcar
     user: "1001:1001"
     env_file:

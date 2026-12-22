@@ -2,14 +2,14 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use gtfsrt_disruptions::utils::collections::Id;
+use gtfsrt_disruptions::utils::sqlite::{self, Migration};
+use gtfsrt_disruptions::utils::time::local_date;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Serialize;
 
 use crate::config::VEHICLE_TIMELINE_DAY_START;
-use crate::utils::collections::Id;
-use crate::utils::sqlite::{self, Migration};
-use crate::utils::time::local_date;
 
 const MIGRATIONS: &[Migration] = &[Migration::Sql(include_str!("migrations/timeline/1-timeline.sql"))];
 
