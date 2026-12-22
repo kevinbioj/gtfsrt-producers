@@ -1,5 +1,7 @@
 # Every generator. The tags of the images come from the .env file that the deployment writes next to this one; without
 # it, `docker compose build <service>` makes local images.
+#
+# Containers run as bustracker, user 1001 of the server: the files under data/ must belong to it.
 name: gtfsrt
 
 services:
@@ -9,6 +11,7 @@ services:
       context: .
       dockerfile: generators/tcar/Dockerfile
     container_name: gtfsrt-tcar
+    user: "1001:1001"
     env_file:
       - path: env/tcar.env
         required: false
@@ -33,6 +36,7 @@ services:
       args:
         GENERATOR: lia
     container_name: gtfsrt-lia
+    user: "1001:1001"
     env_file:
       - path: env/lia.env
         required: false
@@ -49,6 +53,7 @@ services:
       args:
         GENERATOR: cts
     container_name: gtfsrt-cts
+    user: "1001:1001"
     env_file:
       - path: env/cts.env
         required: false
@@ -65,6 +70,7 @@ services:
       args:
         GENERATOR: hawk
     container_name: gtfsrt-ficibus
+    user: "1001:1001"
     command: ["fecamp"]
     environment:
       - TZ=Europe/Paris
@@ -79,6 +85,7 @@ services:
       args:
         GENERATOR: hawk
     container_name: gtfsrt-amelys
+    user: "1001:1001"
     command: ["montargis"]
     environment:
       - TZ=Europe/Paris
@@ -93,6 +100,7 @@ services:
       args:
         GENERATOR: tcl
     container_name: gtfsrt-tcl
+    user: "1001:1001"
     env_file:
       - path: env/tcl.env
         required: false
@@ -109,6 +117,7 @@ services:
       args:
         GENERATOR: tango
     container_name: gtfsrt-tango
+    user: "1001:1001"
     env_file:
       - path: env/tango.env
         required: false
@@ -125,6 +134,7 @@ services:
       args:
         GENERATOR: hawk
     container_name: gtfsrt-chateauroux
+    user: "1001:1001"
     command: ["chateauroux"]
     environment:
       - TZ=Europe/Paris
@@ -139,6 +149,7 @@ services:
       args:
         GENERATOR: hawk
     container_name: gtfsrt-niort
+    user: "1001:1001"
     command: ["niort"]
     environment:
       - TZ=Europe/Paris
@@ -153,6 +164,7 @@ services:
       args:
         GENERATOR: hawk
     container_name: gtfsrt-dreux
+    user: "1001:1001"
     command: ["dreux"]
     environment:
       - TZ=Europe/Paris
@@ -167,6 +179,7 @@ services:
       args:
         GENERATOR: hawk
     container_name: gtfsrt-morlaix
+    user: "1001:1001"
     command: ["morlaix"]
     environment:
       - TZ=Europe/Paris
@@ -181,6 +194,7 @@ services:
       args:
         GENERATOR: hawk
     container_name: gtfsrt-vitre
+    user: "1001:1001"
     command: ["vitre"]
     environment:
       - TZ=Europe/Paris
@@ -195,6 +209,7 @@ services:
       args:
         GENERATOR: chartres
     container_name: gtfsrt-chartres
+    user: "1001:1001"
     environment:
       - TZ=Europe/Paris
     ports:
@@ -208,6 +223,7 @@ services:
       args:
         GENERATOR: dunkerque
     container_name: gtfsrt-dunkerque
+    user: "1001:1001"
     environment:
       - TZ=Europe/Paris
     ports:
@@ -221,6 +237,7 @@ services:
       args:
         GENERATOR: limoges
     container_name: gtfsrt-limoges
+    user: "1001:1001"
     environment:
       - TZ=Europe/Paris
     ports:
@@ -234,6 +251,7 @@ services:
       args:
         GENERATOR: twisto
     container_name: gtfsrt-twisto
+    user: "1001:1001"
     env_file:
       - path: env/twisto.env
         required: false
@@ -250,6 +268,7 @@ services:
       args:
         GENERATOR: hawk
     container_name: gtfsrt-roanne
+    user: "1001:1001"
     command: ["roanne"]
     environment:
       - TZ=Europe/Paris
@@ -264,6 +283,7 @@ services:
       args:
         GENERATOR: nomad3d
     container_name: gtfsrt-nomad3d
+    user: "1001:1001"
     env_file:
       - path: env/nomad3d.env
         required: false

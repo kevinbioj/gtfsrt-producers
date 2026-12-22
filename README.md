@@ -51,6 +51,8 @@ Le déploiement envoie ensuite `compose.yaml` et les tags au serveur, où Compos
 l'image ou les réglages ont changé. Il ne touche qu'aux générateurs **déjà lancés** : le premier démarrage se fait à la
 main.
 
+Les conteneurs tournent sous l'utilisateur 1001, `bustracker` sur le serveur (`user` dans `compose.yaml`).
+
 Pour rafraîchir les images de base sans rien changer d'autre : lancer le workflow à la main avec « rebuild ».
 
 ### Réglages du dépôt GitHub
@@ -78,7 +80,8 @@ Une fois le premier déploiement passé, dans `DEPLOY_PATH` :
    - `nomad3d` : `data/` vers `data/nomad3d/` ;
    - `tcar` : `.cache/` en entier, fichiers `-wal` compris, vers `data/tcar/.cache/`, et `.state.json` vers
      `data/tcar/.state.json`. Pour partir de zéro, `touch data/tcar/.state.json`.
-4. `docker compose up -d <nom>`.
+4. Donner ces données à l'utilisateur des conteneurs : `sudo chown -R 1001:1001 data`.
+5. `docker compose up -d <nom>`.
 
 Les huit réseaux Hawk se lancent chacun sous leur nom : `docker compose up -d vitre`.
 
