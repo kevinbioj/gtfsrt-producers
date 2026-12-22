@@ -4,6 +4,13 @@
 # Containers run as bustracker, user 1001 of the server: the files under data/ must belong to it.
 name: gtfsrt
 
+# Docker never rotates logs by itself: at most 30 MB are kept for each generator.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
 services:
   tcar:
     image: ghcr.io/kevinbioj/gtfsrt-tcar:${TCAR_TAG:-local}
@@ -28,6 +35,7 @@ services:
         bind:
           create_host_path: false
     restart: unless-stopped
+    logging: *logging
 
   lia:
     image: ghcr.io/kevinbioj/gtfsrt-lia:${LIA_TAG:-local}
@@ -45,6 +53,7 @@ services:
     ports:
       - "127.0.0.1:50002:3000"
     restart: unless-stopped
+    logging: *logging
 
   cts:
     image: ghcr.io/kevinbioj/gtfsrt-cts:${CTS_TAG:-local}
@@ -62,6 +71,7 @@ services:
     ports:
       - "127.0.0.1:50004:3000"
     restart: unless-stopped
+    logging: *logging
 
   ficibus:
     image: ghcr.io/kevinbioj/gtfsrt-hawk:${HAWK_TAG:-local}
@@ -77,6 +87,7 @@ services:
     ports:
       - "127.0.0.1:50005:3000"
     restart: unless-stopped
+    logging: *logging
 
   amelys:
     image: ghcr.io/kevinbioj/gtfsrt-hawk:${HAWK_TAG:-local}
@@ -92,6 +103,7 @@ services:
     ports:
       - "127.0.0.1:50007:3000"
     restart: unless-stopped
+    logging: *logging
 
   tcl:
     image: ghcr.io/kevinbioj/gtfsrt-tcl:${TCL_TAG:-local}
@@ -109,6 +121,7 @@ services:
     ports:
       - "127.0.0.1:50008:3000"
     restart: unless-stopped
+    logging: *logging
 
   tango:
     image: ghcr.io/kevinbioj/gtfsrt-tango:${TANGO_TAG:-local}
@@ -126,6 +139,7 @@ services:
     ports:
       - "127.0.0.1:50009:3000"
     restart: unless-stopped
+    logging: *logging
 
   chateauroux:
     image: ghcr.io/kevinbioj/gtfsrt-hawk:${HAWK_TAG:-local}
@@ -141,6 +155,7 @@ services:
     ports:
       - "127.0.0.1:50010:3000"
     restart: unless-stopped
+    logging: *logging
 
   niort:
     image: ghcr.io/kevinbioj/gtfsrt-hawk:${HAWK_TAG:-local}
@@ -156,6 +171,7 @@ services:
     ports:
       - "127.0.0.1:50011:3000"
     restart: unless-stopped
+    logging: *logging
 
   dreux:
     image: ghcr.io/kevinbioj/gtfsrt-hawk:${HAWK_TAG:-local}
@@ -171,6 +187,7 @@ services:
     ports:
       - "127.0.0.1:50012:3000"
     restart: unless-stopped
+    logging: *logging
 
   morlaix:
     image: ghcr.io/kevinbioj/gtfsrt-hawk:${HAWK_TAG:-local}
@@ -186,6 +203,7 @@ services:
     ports:
       - "127.0.0.1:50014:3000"
     restart: unless-stopped
+    logging: *logging
 
   vitre:
     image: ghcr.io/kevinbioj/gtfsrt-hawk:${HAWK_TAG:-local}
@@ -201,6 +219,7 @@ services:
     ports:
       - "127.0.0.1:50015:3000"
     restart: unless-stopped
+    logging: *logging
 
   chartres:
     image: ghcr.io/kevinbioj/gtfsrt-chartres:${CHARTRES_TAG:-local}
@@ -215,6 +234,7 @@ services:
     ports:
       - "127.0.0.1:50017:3000"
     restart: unless-stopped
+    logging: *logging
 
   dunkerque:
     image: ghcr.io/kevinbioj/gtfsrt-dunkerque:${DUNKERQUE_TAG:-local}
@@ -229,6 +249,7 @@ services:
     ports:
       - "127.0.0.1:50018:3000"
     restart: unless-stopped
+    logging: *logging
 
   limoges:
     image: ghcr.io/kevinbioj/gtfsrt-limoges:${LIMOGES_TAG:-local}
@@ -243,6 +264,7 @@ services:
     ports:
       - "127.0.0.1:50019:3000"
     restart: unless-stopped
+    logging: *logging
 
   twisto:
     image: ghcr.io/kevinbioj/gtfsrt-twisto:${TWISTO_TAG:-local}
@@ -260,6 +282,7 @@ services:
     ports:
       - "127.0.0.1:50020:3000"
     restart: unless-stopped
+    logging: *logging
 
   roanne:
     image: ghcr.io/kevinbioj/gtfsrt-hawk:${HAWK_TAG:-local}
@@ -275,6 +298,7 @@ services:
     ports:
       - "127.0.0.1:50021:3000"
     restart: unless-stopped
+    logging: *logging
 
   nomad3d:
     image: ghcr.io/kevinbioj/gtfsrt-nomad3d:${NOMAD3D_TAG:-local}
@@ -294,3 +318,4 @@ services:
     volumes:
       - ./data/nomad3d:/app/data
     restart: unless-stopped
+    logging: *logging

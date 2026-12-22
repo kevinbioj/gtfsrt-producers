@@ -36,7 +36,8 @@ Toujours compiler un exécutable avec `-p` : sans cela, il embarque aussi les fo
 ### Ajouter un générateur
 
 1. Le dossier `generators/<nom>`, avec un paquet nommé `gtfsrt-<nom>`.
-2. Son service dans `compose.yaml`, avec l'image `ghcr.io/kevinbioj/gtfsrt-<nom>:${<NOM>_TAG:-local}`.
+2. Son service dans `compose.yaml`, avec l'image `ghcr.io/kevinbioj/gtfsrt-<nom>:${<NOM>_TAG:-local}` et
+   `logging: *logging` pour la rotation des logs.
 
 La CI le trouve d'elle-même.
 
