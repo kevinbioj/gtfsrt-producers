@@ -17,6 +17,8 @@ Les générateurs GTFS-RT de Bus Tracker, en Rust.
 | `twisto` | 50020 | `SIRI_ENDPOINT`, `REQUESTOR_REF`, `SIRI_API_KEY` |
 
 - `crates/common` : ce qu'ils partagent (encodage GTFS-RT, serveur, limiteur, client HTTP, lecture du GTFS, exécution).
+- `crates/disruptions` : la gestion des perturbations et son administration, pour ceux qui en ont une
+  (`tcar`). Leur image se construit avec son `Dockerfile` ; celle des autres, avec celui de la racine.
 - `generators/<nom>` : ce qui est propre à chacun.
 - `Cargo.toml` : toutes les versions des dépendances. Un générateur ne choisit que les fonctionnalités qu'il ajoute.
 - `env/<nom>.env.example` : les variables, à copier dans `env/<nom>.env`.
@@ -31,6 +33,15 @@ cargo run --release -p gtfsrt-hawk -- vitre      # depuis generators/hawk, pour 
 docker compose up --build chartres
 ```
 
+L'interface d'administration est commune, dans `crates/disruptions/web` :
+
+```sh
+cd crates/disruptions && pnpm install && pnpm build:web
+ADMIN_UI_DIR=crates/disruptions/dist/admin-ui cargo run --release -p gtfsrt-tcar    # depuis la racine, puis /admin
+```
+
+Pour la modifier, `pnpm dev` la sert sur <http://localhost:5173/admin/> et relaie l'API au générateur lancé à côté.
+
 Toujours compiler un exécutable avec `-p` : sans cela, il embarque aussi les fonctionnalités que demandent les autres.
 
 ### Ajouter un générateur
@@ -39,6 +50,11 @@ Toujours compiler un exécutable avec `-p` : sans cela, il embarque aussi les fo
 2. Son service dans `compose.yaml`, avec l'image `ghcr.io/kevinbioj/gtfsrt-<nom>:${<NOM>_TAG:-local}`.
 
 La CI le trouve d'elle-même.
+
+### Gérer les perturbations d'un réseau
+
+L'administration (`/admin`) règle les infos trafic, les déviations et les arrêts provisoires. Seul `tcar` l'a pour
+l'instant ; [ce guide](docs/perturbations.md) explique comment en doter un autre générateur.
 
 ## CI/CD
 
@@ -84,7 +100,3 @@ Une fois le premier déploiement passé, dans `DEPLOY_PATH` :
 5. `docker compose up -d <nom>`.
 
 Les huit réseaux Hawk se lancent chacun sous leur nom : `docker compose up -d vitre`.
-
-## Plans en attente
-
-- [Un module « perturbations » partagé](docs/module-perturbations.md), extrait de TCAR.

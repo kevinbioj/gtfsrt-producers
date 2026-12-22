@@ -1,13 +1,13 @@
 use anyhow::{Context, Result, bail};
+use gtfsrt_common::gtfs_rt::Position;
+use gtfsrt_disruptions::utils::collections::{Id, Map};
+use gtfsrt_disruptions::utils::time::{now_seconds, parse_date_time};
 use reqwest::StatusCode;
 use reqwest::header::{HeaderValue, IF_MODIFIED_SINCE, LAST_MODIFIED};
 use serde_json::Value;
 
-use super::proto::Position;
 use crate::config::{FEED_FETCH_TIMEOUT, VERIFICATION_STALENESS};
 use crate::http::CLIENT;
-use crate::utils::collections::{Id, Map};
-use crate::utils::time::{now_seconds, parse_date_time};
 
 /// Une course active telle que le SAE la publie. La source raisonne par course et non par véhicule :
 /// un véhicule au terminus porte deux entrées, celle qu'il termine et celle qu'il entame.
@@ -122,7 +122,7 @@ fn outranks(journey: &MonitoredJourney, previous: &MonitoredJourney) -> bool {
 fn to_journey(record: &Value) -> Option<MonitoredJourney> {
     let text = |key: &str| record.get(key).and_then(Value::as_str).filter(|text| !text.is_empty());
     let integer = |key: &str| record.get(key).and_then(Value::as_i64);
-    let float = |key: &str| record.get(key).and_then(Value::as_f64);
+    let float = |key: &str| record.get(key).and_then(Value::as_f64).map(|value| value as f32);
 
     // « TCAR:Vehicle::3121:LOC » → « 3121 », le numéro de parc que publie aussi la source de vérité.
     let vehicle_id = text("VehicleRef")?.split(':').nth(3).filter(|id| !id.is_empty())?;

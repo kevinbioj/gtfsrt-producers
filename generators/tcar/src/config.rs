@@ -1,5 +1,8 @@
 use std::time::Duration;
 
+use gtfsrt_disruptions::config::ServedStop;
+use gtfsrt_disruptions::{ActivePeriod, Logo, Settings};
+
 use crate::gtfs_rt::relayed_networks::{RelayedNetwork, VehicleNumberField};
 
 /// Lignes TCAR dont le temps réel de la source est authentique, hormis les courses sous-traitées à TNI :
@@ -115,7 +118,6 @@ pub const VEHICLES_INTERVAL: Duration = Duration::from_secs(3_600);
 /// le pictogramme que l'interface de gestion affiche. Il ne change qu'aux refontes, d'où un
 /// rafraîchissement espacé.
 pub const LINE_CARTRIDGES_URL: &str = "https://bus-tracker.fr/api/networks/1?withDetails=true";
-pub const LINE_CARTRIDGES_INTERVAL: Duration = Duration::from_secs(12 * 3_600);
 /// Lignes du TEOR. Un véhicule qui y circule est jugé sur son accessibilité aux quais TEOR
 /// (`teor_accessible`) plutôt que sur son accessibilité générale, qui ne sert alors que de repli.
 pub const TEOR_ROUTES: &[&str] = &["TCAR:91", "TCAR:92", "TCAR:93", "TCAR:94"];
@@ -161,15 +163,6 @@ pub const IMMOBILITY_LIMIT: i64 = 30 * 60;
 /// Le départ retenu est celui du flux temps réel quand il l'annonce — le retard pris avant même de
 /// partir s'y lit — et à défaut celui du GTFS statique.
 pub const DEPARTURE_GRACE: i64 = 10 * 60;
-
-/// Marge autour du créneau théorique d'une course — de son départ à son arrivée — au-delà de laquelle
-/// l'instant de référence ne la rattache à aucune journée de service (cf. `resolve_service_run`).
-///
-/// Sans elle, la journée retenue était toujours la plus proche, si loin soit-elle. Or la source
-/// continue d'annoncer un véhicule garé sur sa course du matin : le soir venu, le départ de demain
-/// devenait plus proche que l'arrivée d'aujourd'hui, et le véhicule passait pour attendre son service
-/// du lendemain — republié, daté de demain. Deux heures couvrent l'attente au terminus comme le retard.
-pub const SERVICE_RUN_MARGIN: i64 = 2 * 3_600;
 
 /// Durée pendant laquelle un véhicule reste mémorisé après son dernier mouvement. Il n'est plus émis
 /// passé `VEHICLE_STALENESS`, mais la course qu'on lui connaissait l'attend : un véhicule qui
@@ -528,35 +521,25 @@ pub const PULL_OUT_DESTINATIONS: &[PullOutDestination] = &[PullOutDestination {
 pub const PULL_OUT_ATTACHMENT_LEAD: i64 = 20 * 60;
 pub const PULL_OUT_ATTACHMENT_LATE: i64 = 3 * 60;
 
-/// Un quai qu'une info trafic annonce supprimé mais que les courses desservent bel et bien : la
-/// desserte nominale est supprimée, mais un arrêt provisoire a été graphiqué dans le GTFS, et il n'y a
-/// donc rien à annoncer supprimé.
-///
-/// L'exception ne vaut que pour l'info trafic citée : si une AUTRE alerte supprime le même quai, il
-/// repasse en supprimé.
-///
-///  - `alert_id` : numéro de l'info trafic, tel qu'il termine l'identifiant d'entité du flux d'alertes
-///    (« 00000000-0000-0000-0000-000000022467 » → « 22467 ») ;
-///  - `route_id` : identifiant GTFS de la ligne — le libellé commercial n'y figure pas (la F7 est
-///    `TCAR:07`) ;
-///  - `stop_ids` : identifiants GTFS des QUAIS, pas du nom d'arrêt : un arrêt en porte plusieurs, et
-///    seuls ceux que la ligne dessert vraiment sont visés. Le sens n'a donc pas à être déclaré, le
-///    quai le porte déjà — un arrêt desservi dans les deux sens y met simplement ses deux quais.
-///
-/// Un quai inconnu du GTFS est ignoré avec un avertissement dans le journal.
-pub struct ServedStop {
-    pub alert_id: &'static str,
-    pub route_id: &'static str,
-    pub stop_ids: &'static [&'static str],
-}
-
 /// Quais desservis malgré l'info trafic qui les annonce supprimés (cf. `ServedStop`).
-pub const SERVED_STOPS: &[ServedStop] = &[
+const SERVED_STOPS: &[ServedStop] = &[
     ServedStop { alert_id: "23212", route_id: "TCAR:07", stop_ids: &["TCAR:DRURO2", "TCAR:DRURO3"] },
     ServedStop { alert_id: "22467", route_id: "TCAR:15", stop_ids: &["TCAR:MARTA1"] },
     ServedStop { alert_id: "315", route_id: "TCAR:15", stop_ids: &["TCAR:MARTA4"] },
     ServedStop { alert_id: "22083", route_id: "TCAR:20", stop_ids: &["TCAR:BEAU10", "TCAR:BEAU3"] },
 ];
+
+/// Ce que la gestion des perturbations a de propre à TCAR.
+pub const SETTINGS: Settings = Settings {
+    name: "TCAR",
+    logo: Logo::Image { media_type: "image/png", content: include_bytes!("logo.png") },
+    // Le centre de Rouen
+    center: [49.4431, 1.0993],
+    sections: &["missed-trips", "timeline", "vehicles"],
+    active_period: ActivePeriod::Communication,
+    alert_prompt: include_str!("alert-prompt.md"),
+    served_stops: SERVED_STOPS,
+};
 
 /// Réseaux voisins dont le temps réel est relayé tel quel dans le feed, sous la même nomenclature que
 /// TCAR : `ET:<réseau>:<course>` pour les trip updates, `VM:<réseau>:<véhicule>` pour les positions,
@@ -595,21 +578,6 @@ pub const SERVICE_ALERTS_URL: &str = "https://hexatransit.fr/datasets/services_r
 /// se saisissent et se publient sur les lignes des trois réseaux. Ses identifiants portent tous le
 /// préfixe de leur réseau (cf. `network_of`).
 pub const STATIC_GTFS_URL: &str = "https://gtfs.bus-tracker.fr/astuce-global.zip";
-
-/// Fenêtre glissante des trip updates reconstruits depuis l'horaire théorique : toute course qui n'a
-/// pas fini de circuler et part dans les vingt-quatre heures y annonce ses arrêts supprimés ou son
-/// annulation. Le soir, elle porte donc déjà les courses du lendemain.
-pub const TRIP_UPDATES_HORIZON: i64 = 24 * 3_600;
-/// Même fenêtre glissante pour les modifications de course, sur les sept jours à venir.
-pub const TRIP_MODIFICATIONS_HORIZON: i64 = 168 * 3_600;
-/// Sel de l'empreinte des modifications de course : il entre dans l'identifiant de chaque entité
-/// `TM:` et de chaque tracé dévié qu'elle cite. Le changer renouvelle d'un coup tous ces identifiants,
-/// sans rien changer d'autre — de quoi forcer un consommateur à oublier ce qu'il en a mis en cache.
-pub const TRIP_MODIFICATIONS_ID_SALT: &str = "2026-11-23";
-/// Durée pendant laquelle une course arrivée à son terminus garde, dans les deux fenêtres, ses arrêts
-/// supprimés, son annulation et sa modification : le consommateur qui relit le feed juste après la fin
-/// de la course doit encore y trouver ce qui l'a touchée.
-pub const FINISHED_TRIP_RETENTION: i64 = 3_600;
 
 /// Délai accordé à une course TCAR après son départ — celui qu'annoncent les trip updates, à défaut le
 /// théorique — avant de la tenir pour non honorée faute de véhicule rattaché (cf. `MissedTrips`).
@@ -665,33 +633,17 @@ pub const MISSED_TRIP_FEED_STALENESS: i64 = 3 * 60;
 /// (cf. `MissedTrips`). Le flux peut en effet planter en gardant un en-tête frais et une poignée de
 /// véhicules figés depuis des heures.
 pub const MISSED_TRIP_VEHICLE_SILENCE: i64 = 150;
-/// Écart toléré entre l'instant d'un relevé et l'horaire théorique d'une course déviée pour que le
-/// véhicule soit situé sur son itinéraire dévié : la position ne dit pas de quelle journée de service
-/// relève sa course, l'heure la départage (cf. `detoured_run`). Large, pour couvrir les gros retards,
-/// et bien en deçà des vingt-quatre heures qui séparent deux circulations du même `trip_id`.
-pub const DETOUR_RUN_SLACK: i64 = 3 * 3_600;
 
 pub const ALERTS_POLL_INTERVAL: Duration = Duration::from_secs(60);
 /// Intervalle de vérification de fraîcheur du GTFS statique : une simple requête HEAD compare la
 /// signature (ETag/Last-Modified) et ne déclenche un retéléchargement que si le fichier a changé.
 /// Fréquent à dessein — un GTFS périmé fait échouer la correspondance des identifiants d'arrêt.
 pub const GTFS_CHECK_INTERVAL: Duration = Duration::from_secs(5 * 60);
-pub const ANTHROPIC_MODEL: &str = "claude-haiku-5-5";
-pub const ALERT_CACHE_PATH: &str = ".cache/alert-analysis.json";
 
 /// Fichier où le producteur relit et réécrit tout ce qu'il retient d'un relevé à l'autre. Un
 /// redémarrage n'a rien d'exceptionnel — déploiement, mise à jour, incident — et sans cette mémoire
 /// il se verrait dans le feed pendant de longues minutes (cf. `load_state`).
 pub const STATE_CACHE_PATH: &str = ".state.json";
-
-/// Base des modifications et des arrêts provisoires, saisis dans l'interface d'administration. Elle est
-/// rangée dans `.cache`, déjà monté en volume — SQLite y pose aussi ses fichiers `-wal` et `-shm`,
-/// qu'un montage fichier par fichier ne couvrirait pas.
-///
-/// Un nouveau nom pour un nouveau schéma : les anciennes `detours.db` et `modifications.sqlite` portent
-/// un historique de migrations que ce code ne rejoue plus, et une base neuve vaut mieux qu'une base lue
-/// de travers.
-pub const DETOURS_DB_PATH: &str = ".cache/detours.sqlite";
 
 /// Base de l'historique des voitures : chaque journée de service telle que le GTFS la prévoyait, et ce
 /// qu'il est advenu de chacune de ses courses (cf. `ServiceHistory`). Rien ne s'en efface. Rangée
@@ -727,62 +679,6 @@ pub const VEHICLE_TIMELINE_DB_PATH: &str = ".cache/vehicle-timeline.sqlite";
 /// Heure locale où commence une journée d'exploitation de la timeline des véhicules : les services de
 /// soirée passent minuit, et une journée coupée à minuit couperait leurs dernières courses.
 pub const VEHICLE_TIMELINE_DAY_START: i64 = 4 * 3_600;
-
-/// Identifiants de l'interface d'administration. Sans eux, l'interface n'est PAS montée du tout : une
-/// page ouverte vaudrait moins qu'une page absente, et un mot de passe par défaut encore moins.
-pub fn admin_credentials() -> Option<(String, String)> {
-    let read = |name| std::env::var(name).ok().filter(|value| !value.is_empty());
-    Some((read("ADMIN_USERNAME")?, read("ADMIN_PASSWORD")?))
-}
-
-/// Écart, en kilomètres, au-delà duquel le point de départ d'un tracé de déviation est SIGNALÉ comme
-/// éloigné de l'itinéraire qu'il quitte. Ce n'est pas un refus : le tracé est publié quoi qu'il
-/// arrive — une déviation sans tracé est bien pire qu'une déviation au raccord approximatif, et le
-/// dessinateur voit le résultat dans l'éditeur. Le journal se contente donc de le mentionner.
-///
-/// Large à dessein : on dessine à la souris, et le point de divergence tombe rarement pile sur la
-/// polyligne.
-pub const MAX_DETOUR_JUNCTION_OFFSET: f64 = 0.2;
-
-/// Écart, en kilomètres, en deçà duquel on considère qu'un tracé de déviation a REJOINT l'itinéraire
-/// d'origine — et donc que la course le reprend au-delà.
-///
-/// C'est ce qui décide de la reprise, à moins que le tronçon ne déclare le tracé « nouvelle fin » de
-/// la course (cf. `DetourSegment.terminus`) : un tracé qui s'arrête loin de l'itinéraire s'y arrête
-/// pour de bon, et le trajet publié s'achève là. Un terminus provisoire, une ligne coupée en deux se
-/// dessinent ainsi sans rien déclarer — il suffit de ne pas ramener le tracé sur la ligne. La
-/// déclaration ne sert qu'au cas que la géométrie ne peut pas trancher : une course qui s'arrête SUR
-/// la ligne.
-///
-/// Serré à dessein, et bien plus que `MAX_DETOUR_JUNCTION_OFFSET` qui ne fait, lui, que
-/// SIGNALER un départ éloigné : ici on décide, et se tromper rallonge le trajet publié de tout ce qui
-/// restait de la ligne. Cinquante mètres, c'est l'ordre de grandeur de l'écart entre une shape GTFS
-/// simplifiée et l'axe de la rue qu'elle suit — soit « le tracé finit sur la ligne », et rien de plus
-/// lâche.
-pub const DETOUR_REJOIN_OFFSET: f64 = 0.05;
-
-/// Graphe routier tiré d'OpenStreetMap, dont l'éditeur de déviations se sert pour accrocher un tracé
-/// aux rues. Il est rangé dans `.cache`, déjà monté en volume, et se construit à la main —
-/// `pnpm build:graph` — à partir d'un extrait `.osm.pbf` qui, lui, ne vit pas dans le dépôt.
-///
-/// Son ABSENCE est un état normal : l'éditeur retombe alors sur le seul dessin libre, et le reste du
-/// producteur l'ignore complètement.
-pub const ROAD_GRAPH_PATH: &str = ".cache/road-graph.bin";
-
-/// Écart maximal, en kilomètres, entre un point cliqué et la rue sur laquelle on l'accroche. Au-delà,
-/// on refuse plutôt que d'accrocher au hasard : cent cinquante mètres séparent déjà deux rues
-/// parallèles, et un accrochage silencieux sur la mauvaise donnerait un itinéraire absurde.
-pub const ROAD_SNAP_RADIUS: f64 = 0.15;
-
-/// Nombre de nœuds que la recherche d'itinéraire s'autorise à développer avant d'abandonner. Une
-/// jambe de déviation fait quelques rues : dépasser ce plafond signifie que les deux points ne
-/// communiquent pas — réseau coupé par la Seine, impasse à sens unique — et mieux vaut le dire tout
-/// de suite que faire attendre l'éditeur.
-pub const ROAD_ROUTING_MAX_EXPANSIONS: usize = 200_000;
-
-/// L'interface d'administration, telle que `pnpm --filter web build` la construit — relative au dossier
-/// de lancement, la racine du dépôt comme celle de l'image.
-pub const ADMIN_UI_DIR: &str = "dist/admin-ui";
 
 /// Charge un fichier `.env` s'il existe (clé `ANTHROPIC_API_KEY` notamment). Les variables d'environnement
 /// du système l'emportent ; sans fichier, on ne s'appuie que sur elles.

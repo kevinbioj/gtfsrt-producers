@@ -1,9 +1,9 @@
+use gtfsrt_disruptions::network::local_id;
+use gtfsrt_disruptions::utils::collections::{Id, Map};
 use serde::{Deserialize, Serialize};
 
 use super::verify_vehicle::is_declared_destination;
 use crate::config::VERIFICATION_STALENESS;
-use crate::utils::collections::{Id, Map};
-use crate::utils::network::local_id;
 
 /// Ce que le verrou retient d'un véhicule.
 #[derive(Clone, Debug, Serialize, Deserialize)]

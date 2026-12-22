@@ -1,15 +1,15 @@
 use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{Result, ensure};
+use gtfsrt_common::gtfs_rt::{StopTimeUpdate, TripDescriptor, TripUpdate};
+use gtfsrt_disruptions::gtfs_rt::gtfs_files::{ArrivalTimes, Arrivals, GtfsArchive, read_stop_times};
+use gtfsrt_disruptions::gtfs_rt::static_gtfs::StaticGtfs;
+use gtfsrt_disruptions::utils::collections::Id;
+use gtfsrt_disruptions::utils::geometry::{Coordinates, haversine};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::gtfs_files::{ArrivalTimes, Arrivals, GtfsArchive, read_stop_times};
-use super::proto::{StopTimeUpdate, TripDescriptor, TripUpdate};
-use super::static_gtfs::StaticGtfs;
 use crate::config::LEGACY_TERMINUS_TOLERANCE;
-use crate::utils::collections::Id;
-use crate::utils::geometry::{Coordinates, haversine};
-use crate::utils::network::{HOME_NETWORK, network_of};
+use crate::network::{HOME_NETWORK, network_of};
 
 /// Ce que le GTFS de l'ancien GTFS-RT dit d'une course — juste de quoi la reconnaître dans le GTFS
 /// publié : sa ligne, son sens, ses horaires de passage et ses deux terminus.
@@ -175,11 +175,11 @@ impl LegacyMatcher {
             .iter()
             .filter_map(|update| {
                 // Un rang que la source tait vaut 0, sa valeur par défaut.
-                let sequence = update.stop_sequence.unwrap_or(0);
+                let sequence = i64::from(update.stop_sequence.unwrap_or(0));
                 let position = legacy.stop_sequences.iter().position(|known| i64::from(*known) == sequence)?;
                 let stop = schedule.get(position)?;
                 Some(StopTimeUpdate {
-                    stop_sequence: Some(stop.stop_sequence),
+                    stop_sequence: Some(stop.stop_sequence as u32),
                     stop_id: Some(stop.stop_id.to_string()),
                     ..update.clone()
                 })
@@ -193,7 +193,7 @@ impl LegacyMatcher {
             trip: Some(TripDescriptor {
                 trip_id: Some(trip_id.to_string()),
                 route_id: Some(legacy.route_id.to_owned()),
-                direction_id: Some(legacy.direction_id),
+                direction_id: Some(legacy.direction_id as u32),
                 ..Default::default()
             }),
             stop_time_update,

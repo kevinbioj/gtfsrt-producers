@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 REGISTRY = "ghcr.io"
 OWNER = "kevinbioj"
 PREFIX = "gtfsrt-"
+DISRUPTIONS = "gtfsrt-disruptions"
 # That of the server. The workflow builds on a runner of the same architecture.
 PLATFORM = "linux/arm64"
 IGNORED = {"node_modules", "dist", "target", "data", "__pycache__", ".cache", ".state.json", ".env", ".DS_Store"}
@@ -73,6 +74,11 @@ class Workspace:
                 pending += [each for each in self.locked[wanted] if version in ("", each["version"])]
         return [found[key] for key in sorted(found)]
 
+    def dockerfile(self, generator):
+        """That of the disruptions crate if the generator uses it, as it has an administration to build."""
+        uses_disruptions = any(package["name"] == DISRUPTIONS for package in self.dependencies(PREFIX + generator))
+        return f"crates/{DISRUPTIONS.removeprefix(PREFIX)}/Dockerfile" if uses_disruptions else "Dockerfile"
+
     def fingerprint(self, generator):
         digest = hashlib.sha256()
 
@@ -85,9 +91,7 @@ class Workspace:
             add(label, json.dumps(value, sort_keys=True).encode())
 
         add("platform", PLATFORM.encode())
-        own_dockerfile = ROOT / "generators" / generator / "Dockerfile"
-        dockerfile = own_dockerfile if own_dockerfile.exists() else ROOT / "Dockerfile"
-        add("Dockerfile", dockerfile.read_bytes())
+        add("Dockerfile", (ROOT / self.dockerfile(generator)).read_bytes())
         add(".dockerignore", (ROOT / ".dockerignore").read_bytes())
 
         # Versions and features are set in the root manifest: only those of the dependencies in use matter.
@@ -144,9 +148,7 @@ def main(arguments):
                     "tag": tag,
                     "platform": PLATFORM,
                     "image": f"{REGISTRY}/{OWNER}/{PREFIX}{generator}:{tag}",
-                    "dockerfile": f"generators/{generator}/Dockerfile"
-                    if (ROOT / "generators" / generator / "Dockerfile").exists()
-                    else "Dockerfile",
+                    "dockerfile": workspace.dockerfile(generator),
                 }
                 for generator, tag in tags.items()
                 if options or not is_published(generator, tag)

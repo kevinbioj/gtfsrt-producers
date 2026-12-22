@@ -702,6 +702,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "gtfsrt-disruptions"
+version = "0.1.0"
+dependencies = [
+ "anthropic",
+ "anyhow",
+ "axum",
+ "base64",
+ "fancy-regex",
+ "flate2",
+ "futures-util",
+ "gtfsrt-common",
+ "htmlize",
+ "icu_collator",
+ "icu_locale_core",
+ "indexmap",
+ "jiff",
+ "regex",
+ "reqwest",
+ "rusqlite",
+ "rustc-hash",
+ "serde",
+ "serde_json",
+ "sha1",
+ "tempfile",
+ "tokio",
+ "unicode-normalization",
+ "zip",
+]
+
+[[package]]
 name = "gtfsrt-dunkerque"
 version = "0.2.0"
 dependencies = [
@@ -789,29 +819,20 @@ dependencies = [
 name = "gtfsrt-tcar"
 version = "0.2.0"
 dependencies = [
- "anthropic",
  "anyhow",
  "axum",
  "base64",
- "fancy-regex",
- "flate2",
  "futures-util",
  "gtfsrt-common",
- "htmlize",
- "icu_collator",
- "icu_locale_core",
- "indexmap",
- "jiff",
+ "gtfsrt-disruptions",
+ "prost",
  "regex",
  "reqwest",
  "rusqlite",
  "rustc-hash",
  "serde",
  "serde_json",
- "sha1",
  "tokio",
- "unicode-normalization",
- "zip",
 ]
 
 [[package]]

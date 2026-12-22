@@ -7,12 +7,13 @@ use axum::body::Body;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, Method, Response, StatusCode};
 use axum::routing::get;
+use gtfsrt_common::feed::Format;
 use gtfsrt_common::rate_limit::limited;
 
 use crate::app::App;
-use crate::gtfs_rt::create_feed::{Entity, Output, respond};
+use crate::gtfs_rt::create_feed::{Entity, respond};
+use crate::network::HOME_NETWORK;
 use crate::producer::{ALL_NETWORKS, Producer};
-use crate::utils::network::HOME_NETWORK;
 
 /// Les endpoints publics, sous leur limiteur.
 ///
@@ -21,7 +22,7 @@ use crate::utils::network::HOME_NETWORK;
 /// d'emblée un quota taillé pour des consommateurs de feed. Sa clé est de surcroît l'en-tête que pose
 /// Cloudflare : en accès direct, tous les clients la partageraient.
 pub fn public_routes(app: Arc<App>) -> Router {
-    use Output::{Json, Protobuf};
+    use Format::{Json, Protobuf};
     let router = Router::new()
         .route("/", get(feed))
         .route("/vehicle-positions", get(|app, request| vehicle_positions(app, Protobuf, request)))
@@ -66,17 +67,17 @@ fn trip_update_entities<'a>(producer: &'a Producer, networks: &'a [&str]) -> imp
 
 /// Les modifications, et ce qu'elles citent : tracés et arrêts provisoires.
 fn detour_entities<'a>(producer: &'a Producer, networks: &[&str]) -> impl Iterator<Item = Entity<'a>> {
-    let entities = producer.published_detour_entities(networks).into_iter();
+    let entities = producer.disruptions.published_entities(networks).into_iter();
     entities.map(|entity| Entity::Assembled(Cow::Borrowed(entity)))
 }
 
 fn alert_entities<'a>(producer: &Producer, networks: &[&str]) -> impl Iterator<Item = Entity<'a>> {
-    producer.published_alerts(networks).into_iter().map(|entity| Entity::Assembled(Cow::Owned(entity)))
+    producer.disruptions.published_alerts(networks).into_iter().map(|entity| Entity::Assembled(Cow::Owned(entity)))
 }
 
 async fn vehicle_positions(
     State(app): State<Arc<App>>,
-    output: Output,
+    format: Format,
     (method, headers, Query(query)): Demand,
 ) -> Response<Body> {
     let networks = requested_networks(&query);
@@ -84,46 +85,46 @@ async fn vehicle_positions(
     let positions = producer.published_positions(&networks);
     let modified_at = producer.positions_modified_at(&positions, &networks);
     drop(producer);
-    respond(&method, &headers, output, modified_at, || {
+    respond(&method, &headers, format, modified_at, || {
         positions.into_iter().map(|(id, position)| Entity::Vehicle(id, position)).collect()
     })
 }
 
 async fn trip_updates(
     State(app): State<Arc<App>>,
-    output: Output,
+    format: Format,
     (method, headers, Query(query)): Demand,
 ) -> Response<Body> {
     let networks = requested_networks(&query);
     let producer = app.producer();
     let modified_at = producer.modified_at("trip-updates", &networks);
-    respond(&method, &headers, output, modified_at, || {
+    respond(&method, &headers, format, modified_at, || {
         trip_update_entities(&producer, &networks).chain(detour_entities(&producer, &networks)).collect()
     })
 }
 
 async fn service_alerts(
     State(app): State<Arc<App>>,
-    output: Output,
+    format: Format,
     (method, headers, Query(query)): Demand,
 ) -> Response<Body> {
     let networks = requested_networks(&query);
     let producer = app.producer();
     let modified_at = producer.modified_at("service-alerts", &networks);
-    respond(&method, &headers, output, modified_at, || alert_entities(&producer, &networks).collect())
+    respond(&method, &headers, format, modified_at, || alert_entities(&producer, &networks).collect())
 }
 
 /// Tout le feed d'un tenant, en protobuf, ou en JSON avec `?format=json`.
 async fn feed(State(app): State<Arc<App>>, (method, headers, Query(query)): Demand) -> Response<Body> {
     let networks = requested_networks(&query);
-    let output = if parameter(&query, "format") == Some("json") { Output::Json } else { Output::Protobuf };
+    let format = if parameter(&query, "format") == Some("json") { Format::Json } else { Format::Protobuf };
     let mut producer = app.producer();
     let positions = producer.published_positions(&networks);
     let modified_at = producer
         .positions_modified_at(&positions, &networks)
         .max(producer.modified_at("trip-updates", &networks))
         .max(producer.modified_at("service-alerts", &networks));
-    respond(&method, &headers, output, modified_at, || {
+    respond(&method, &headers, format, modified_at, || {
         trip_update_entities(&producer, &networks)
             .chain(positions.into_iter().map(|(id, position)| Entity::Vehicle(id, position)))
             .chain(detour_entities(&producer, &networks))

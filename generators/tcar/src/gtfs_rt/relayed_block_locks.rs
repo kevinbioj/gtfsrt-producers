@@ -1,9 +1,9 @@
+use gtfsrt_common::gtfs_rt::{TripDescriptor, VehiclePosition};
+use gtfsrt_disruptions::utils::collections::Map;
+use gtfsrt_disruptions::utils::polyline::round;
 use rustc_hash::FxHashSet;
 
-use super::proto::{TripDescriptor, VehiclePosition};
 use crate::config::{RELAYED_BLOCK_CHANGE_CONFIRMATION, RELAYED_BLOCK_LOCK_MEMORY};
-use crate::utils::collections::Map;
-use crate::utils::polyline::round;
 
 /// Ce que le verrou retient d'un véhicule relayé.
 struct RelayedBlockLock {
@@ -149,7 +149,7 @@ impl RelayedBlockLocks {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gtfs_rt::proto::VehicleDescriptor;
+    use gtfsrt_common::gtfs_rt::VehicleDescriptor;
 
     fn capture(trip_id: &str) -> VehiclePosition {
         VehiclePosition {

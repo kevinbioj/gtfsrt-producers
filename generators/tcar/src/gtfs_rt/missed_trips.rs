@@ -1,17 +1,20 @@
+use std::sync::OnceLock;
+
+use gtfsrt_common::gtfs_rt::TripUpdate;
+use gtfsrt_disruptions::config::FINISHED_TRIP_RETENTION;
+use gtfsrt_disruptions::gtfs_rt::service_days::{ServiceDay, ServiceRun, service_days, split_run, trip_run};
+use gtfsrt_disruptions::gtfs_rt::static_gtfs::StaticGtfs;
+use gtfsrt_disruptions::gtfs_rt::stop_names::normalize_stop_name;
+use gtfsrt_disruptions::gtfs_rt::trip_schedules::Schedule;
+use gtfsrt_disruptions::utils::collections::{Id, Map, Set};
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
-use super::proto::TripUpdate;
-use super::service_days::{ServiceDay, ServiceRun, service_days, split_run, trip_run};
-use super::static_gtfs::StaticGtfs;
-use super::stop_names::normalize_stop_name;
-use super::trip_schedules::Schedule;
 use crate::config::{
-    ANTICIPATED_MISSED_TRIP_GAP, ANTICIPATED_MISSED_TRIPS, FINISHED_TRIP_RETENTION, LATE_ATTACHMENT_TRIPS,
-    MISSED_TRIP_GRACE, MISSED_TRIP_VEHICLE_SILENCE, ORPHAN_TRIP_DELAY,
+    ANTICIPATED_MISSED_TRIP_GAP, ANTICIPATED_MISSED_TRIPS, LATE_ATTACHMENT_TRIPS, MISSED_TRIP_GRACE,
+    MISSED_TRIP_VEHICLE_SILENCE, ORPHAN_TRIP_DELAY,
 };
-use crate::utils::collections::{Id, Map, Set};
-use crate::utils::network::{HOME_NETWORK, network_of};
+use crate::network::{HOME_NETWORK, network_of};
 
 /// Pourquoi une course passe pour non honorée :
 ///
@@ -615,7 +618,7 @@ pub fn deviates_from_schedule(trip_update: &TripUpdate, schedule: Option<Schedul
         }
 
         // Un rang que la source tait vaut 0, sa valeur par défaut.
-        let expected = scheduled.get(&update.stop_sequence.unwrap_or(0));
+        let expected = scheduled.get(&update.stop_sequence.unwrap_or(0).into());
         let announced = events.iter().flatten().filter_map(|event| event.time).find(|time| *time != 0);
         expected.zip(announced).is_some_and(|(expected, announced)| (announced - expected).abs() > DEVIATION_TOLERANCE)
     })
@@ -638,7 +641,7 @@ pub fn schedule_of(gtfs: &StaticGtfs, trip_id: &str) -> Option<MissedTripSchedul
 /// Les courses de la voiture, dans l'ordre de leur départ théorique, toutes journées de service confondues :
 /// à chacun de ne garder que celles d'une journée (cf. `ServiceDay.services`).
 fn voiture_trips<'a>(gtfs: &'a StaticGtfs, block_id: &str) -> &'a [Id] {
-    let index = gtfs.derived.voiture_trips.get_or_init(|| {
+    let index = gtfs.derived.own::<OwnIndexes>().voiture_trips.get_or_init(|| {
         let mut index: FxHashMap<Id, Vec<Id>> = FxHashMap::default();
         for (trip_id, meta) in &gtfs.trips {
             if !meta.block_id.is_empty() {
@@ -653,8 +656,17 @@ fn voiture_trips<'a>(gtfs: &'a StaticGtfs, block_id: &str) -> &'a [Id] {
     index.get(block_id).map_or(&[], Vec::as_slice)
 }
 
+/// Les index que TCAR tire du GTFS, bâtis à la première demande et oubliés avec lui.
+#[derive(Default)]
+struct OwnIndexes {
+    /// Voiture (`block_id`) → ses courses, toutes journées confondues, par départ théorique (cf. `voiture_trips`).
+    voiture_trips: OnceLock<FxHashMap<Id, Vec<Id>>>,
+    /// Les quais de chaque entrée de [`LATE_ATTACHMENT_TRIPS`] (cf. `attachment_delay`).
+    late_attachment_stops: OnceLock<Vec<LateAttachmentStops>>,
+}
+
 /// Les quais d'une entrée de [`LATE_ATTACHMENT_TRIPS`], pour un GTFS chargé.
-pub struct LateAttachmentStops {
+struct LateAttachmentStops {
     route_id: &'static str,
     from: Set<Id>,
     to: Set<Id>,
@@ -670,7 +682,7 @@ pub fn attachment_delay(gtfs: &StaticGtfs, trip_id: &str) -> i64 {
         return 0;
     }
 
-    let entries = gtfs.derived.late_attachment_stops.get_or_init(|| {
+    let entries = gtfs.derived.own::<OwnIndexes>().late_attachment_stops.get_or_init(|| {
         let quays = |name: &str| gtfs.stop_name_index.get(&normalize_stop_name(name)).cloned().unwrap_or_default();
         LATE_ATTACHMENT_TRIPS
             .iter()

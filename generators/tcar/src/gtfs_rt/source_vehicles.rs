@@ -1,9 +1,8 @@
 use std::sync::LazyLock;
 
+use gtfsrt_common::gtfs_rt::{FeedMessage, VehiclePosition};
+use gtfsrt_disruptions::utils::collections::{Id, Map};
 use regex::Regex;
-
-use super::proto::{FeedMessage, VehiclePosition};
-use crate::utils::collections::{Id, Map};
 
 /// Le numéro de parc d'un identifiant de véhicule du SAE, « 6232 », ou `None` s'il n'en porte pas. Le
 /// flux des positions l'écrit « TCAR:TCAR:Vehicle::6232:LOC », le SIRI-Lite et l'ancien format
@@ -39,7 +38,7 @@ pub fn current_vehicle_records(feed: FeedMessage) -> Vec<VehiclePosition> {
 
     let mut records: Vec<VehiclePosition> = current.into_values().collect();
     for trip in records.iter_mut().filter_map(|vehicle| vehicle.trip.as_mut()) {
-        trip.direction_id = Some((trip.direction_id.unwrap_or(0) - 1).max(0));
+        trip.direction_id = Some(trip.direction_id.unwrap_or(0).saturating_sub(1));
     }
     records
 }
@@ -51,4 +50,25 @@ fn outranks(vehicle: &VehiclePosition, previous: &VehiclePosition) -> bool {
         return timestamp(vehicle) > timestamp(previous);
     }
     sequence(vehicle) < sequence(previous)
+}
+
+#[cfg(test)]
+mod tests {
+    use gtfsrt_common::gtfs_rt::{FeedEntity, TripDescriptor, VehicleDescriptor};
+
+    use super::*;
+
+    #[test]
+    fn directions_are_brought_back_to_those_of_the_gtfs() {
+        let direction_of = |direction_id| {
+            let vehicle = VehiclePosition {
+                vehicle: Some(VehicleDescriptor { id: Some("TCAR:Vehicle::6232:LOC".into()), ..Default::default() }),
+                trip: Some(TripDescriptor { direction_id, ..Default::default() }),
+                ..Default::default()
+            };
+            let entity = vec![FeedEntity { vehicle: Some(vehicle), ..Default::default() }];
+            current_vehicle_records(FeedMessage { entity, ..Default::default() })[0].trip.as_ref().unwrap().direction_id
+        };
+        assert_eq!([None, Some(0), Some(1), Some(2)].map(direction_of), [Some(0), Some(0), Some(0), Some(1)]);
+    }
 }

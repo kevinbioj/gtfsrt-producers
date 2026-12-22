@@ -1,15 +1,14 @@
-//! Le feed GTFS-RT, assemblé et servi sans copie de ce qu'il publie.
+//! Le feed GTFS-RT, assemblé à la demande.
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Response, StatusCode, header};
-use gtfsrt_common::server::{http_date, parse_http_date};
-use serde::ser::{Serialize, SerializeMap, SerializeStruct, Serializer};
-
-use super::proto::{
-    FeedEntity, FeedHeader, Message, TripUpdate, VehiclePosition, canonical_json, incrementality, put_delimited,
-    stop_schedule, trip_schedule,
+use gtfsrt_common::feed::{Format, SectionBuilder, body};
+use gtfsrt_common::gtfs_rt::{
+    FeedEntity, StopScheduleRelationship, TripScheduleRelationship, TripUpdate, VehiclePosition,
 };
+use gtfsrt_common::server::{OCTET_STREAM, http_date, parse_http_date};
 
 /// Une entité à publier.
 #[expect(clippy::large_enum_variant, reason = "écrites aussitôt assemblées, rien ne les garde")]
@@ -27,45 +26,18 @@ impl<'a> Entity<'a> {
     /// descripteur d'une course annulée dit tout.
     pub fn trip_update(id: &'a str, trip_update: &'a TripUpdate) -> Option<Self> {
         let relationship = trip_update.trip.as_ref().and_then(|trip| trip.schedule_relationship);
-        if trip_update.stop_time_update.is_empty() && relationship != Some(trip_schedule::CANCELED) {
+        if trip_update.stop_time_update.is_empty() && relationship != Some(TripScheduleRelationship::Canceled as i32) {
             return None;
         }
         Some(Self::TripUpdate(id, with_schedule_relationships(trip_update)))
     }
 
-    fn encode(&self, out: &mut Vec<u8>) {
+    fn add_to(&self, section: &mut SectionBuilder) {
         match self {
-            Self::TripUpdate(id, trip_update) => {
-                put_delimited(out, 1, |out| out.extend_from_slice(id.as_bytes()));
-                put_delimited(out, 3, |out| trip_update.encode(out));
-            }
-            Self::Vehicle(id, vehicle) => {
-                put_delimited(out, 1, |out| out.extend_from_slice(id.as_bytes()));
-                put_delimited(out, 4, |out| vehicle.encode(out));
-            }
-            Self::Assembled(entity) => entity.encode(out),
+            Self::TripUpdate(id, trip_update) => section.push(id, &**trip_update),
+            Self::Vehicle(id, vehicle) => section.push(id, vehicle),
+            Self::Assembled(entity) => section.push_entity(entity),
         }
-    }
-}
-
-impl Serialize for Entity<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut entity = match self {
-            Self::Assembled(entity) => return entity.serialize(serializer),
-            _ => serializer.serialize_struct("FeedEntity", 2)?,
-        };
-        match self {
-            Self::TripUpdate(id, trip_update) => {
-                entity.serialize_field("id", id)?;
-                entity.serialize_field("tripUpdate", trip_update)?;
-            }
-            Self::Vehicle(id, vehicle) => {
-                entity.serialize_field("id", id)?;
-                entity.serialize_field("vehicle", vehicle)?;
-            }
-            Self::Assembled(_) => {}
-        }
-        entity.end()
     }
 }
 
@@ -80,52 +52,9 @@ fn with_schedule_relationships(trip_update: &TripUpdate) -> Cow<'_, TripUpdate> 
 
     let mut trip_update = trip_update.clone();
     for stop in &mut trip_update.stop_time_update {
-        stop.schedule_relationship.get_or_insert(stop_schedule::SCHEDULED);
+        stop.schedule_relationship.get_or_insert(StopScheduleRelationship::Scheduled as i32);
     }
     Cow::Owned(trip_update)
-}
-
-/// Un feed complet, daté de la dernière modification de son contenu (cf. `ChangeTracker`).
-pub struct Feed<'a> {
-    pub timestamp: i64,
-    pub entities: Vec<Entity<'a>>,
-}
-
-impl Feed<'_> {
-    fn header(&self) -> FeedHeader {
-        FeedHeader {
-            gtfs_realtime_version: Some("2.0".to_owned()),
-            incrementality: Some(incrementality::FULL_DATASET),
-            timestamp: Some(self.timestamp),
-            ..Default::default()
-        }
-    }
-
-    pub fn encoded(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        put_delimited(&mut out, 1, |out| self.header().encode(out));
-        for entity in &self.entities {
-            put_delimited(&mut out, 2, |out| entity.encode(out));
-        }
-        out
-    }
-}
-
-impl Serialize for Feed<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut feed = serializer.serialize_map(None)?;
-        feed.serialize_entry("header", &self.header())?;
-        if !self.entities.is_empty() {
-            feed.serialize_entry("entity", &self.entities)?;
-        }
-        feed.end()
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Output {
-    Protobuf,
-    Json,
 }
 
 /// Répond à une demande de feed. Un client qui en tient déjà la version du `timestamp` n'a rien à
@@ -133,7 +62,7 @@ pub enum Output {
 pub fn respond<'a>(
     method: &Method,
     headers: &HeaderMap,
-    output: Output,
+    format: Format,
     timestamp: i64,
     entities: impl FnOnce() -> Vec<Entity<'a>>,
 ) -> Response<Body> {
@@ -146,21 +75,20 @@ pub fn respond<'a>(
         }
     }
 
-    let media_type = match output {
-        Output::Protobuf => "application/octet-stream",
-        Output::Json => "application/json",
+    let media_type = match format {
+        Format::Protobuf => OCTET_STREAM,
+        Format::Json => "application/json",
     };
     let response = response.header(header::CONTENT_TYPE, media_type);
     if method == Method::HEAD {
         return finish(response, Body::empty());
     }
 
-    let feed = Feed { timestamp, entities: entities() };
-    let body = match output {
-        Output::Protobuf => Body::from(feed.encoded()),
-        Output::Json => Body::from(canonical_json(&feed)),
-    };
-    finish(response, body)
+    let mut section = SectionBuilder::default();
+    for entity in entities() {
+        entity.add_to(&mut section);
+    }
+    finish(response, body(&[Arc::new(section.finish(timestamp))], format, timestamp))
 }
 
 fn finish(response: axum::http::response::Builder, body: Body) -> Response<Body> {
@@ -175,7 +103,7 @@ mod tests {
     fn known_versions_are_not_sent_again() {
         let mut headers = HeaderMap::new();
         headers.insert(header::IF_MODIFIED_SINCE, "Tue, 22 Dec 2026 07:34:00 GMT".parse().unwrap());
-        let status = |timestamp| respond(&Method::GET, &headers, Output::Json, timestamp, Vec::new).status();
+        let status = |timestamp| respond(&Method::GET, &headers, Format::Json, timestamp, Vec::new).status();
         assert_eq!(status(1_797_924_840), StatusCode::NOT_MODIFIED);
         assert_eq!(status(1_797_924_841), StatusCode::OK);
         assert_eq!(status(0), StatusCode::OK);

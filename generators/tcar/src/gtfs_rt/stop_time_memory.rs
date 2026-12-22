@@ -1,6 +1,5 @@
+use gtfsrt_disruptions::utils::collections::{Id, Map};
 use serde::{Deserialize, Serialize};
-
-use crate::utils::collections::{Id, Map};
 
 /// Ce qu'on retient d'un arrêt d'une course : le dernier horaire que la source en a annoncé.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -2,7 +2,6 @@
 //!
 //! Tout tient dans une seule structure, derrière un seul verrou : un relevé la remanie d'un bloc, et une
 //! requête la lit entre deux relevés. Les téléchargements et la lecture des archives se font hors du verrou.
-mod alerts;
 mod positions;
 mod run_times;
 mod trip_updates;
@@ -10,29 +9,22 @@ mod trip_updates;
 use std::sync::{Arc, LazyLock};
 
 use anyhow::Result;
-use rustc_hash::{FxHashMap, FxHashSet};
-use serde::Serialize;
+use gtfsrt_common::gtfs_rt::{FeedMessage, TripUpdate, VehiclePosition};
+use gtfsrt_disruptions::gtfs_rt::service_days::{ServiceRun, split_run, trip_run};
+use gtfsrt_disruptions::gtfs_rt::static_gtfs::StaticGtfs;
+use gtfsrt_disruptions::utils::collections::{Id, Map};
+use gtfsrt_disruptions::utils::time::now_seconds;
+use gtfsrt_disruptions::{Disruptions, FeedClock, Host};
+use rustc_hash::FxHashMap;
 use tokio::sync::Notify;
 
-use crate::ai::analyze_alert::AnalysisCache;
-use crate::config::{
-    ALERT_CACHE_PATH, DETOURS_DB_PATH, HISTORY_DB_PATH, RELAYED_NETWORKS, STATE_CACHE_PATH, VEHICLE_TIMELINE_DB_PATH,
-};
-use crate::detours::build_entities::build_detour_entities;
-use crate::detours::itinerary::DetourItineraries;
-use crate::detours::line_cartridges::LineCartridges;
-use crate::detours::modifications::ModificationIndex;
-use crate::detours::store::DetourStore;
+use crate::config::{HISTORY_DB_PATH, RELAYED_NETWORKS, SETTINGS, STATE_CACHE_PATH, VEHICLE_TIMELINE_DB_PATH};
 use crate::gtfs_rt::legacy_gtfs::{LegacyMatcher, LegacyTrips};
 use crate::gtfs_rt::line_locks::LineLocks;
 use crate::gtfs_rt::missed_trips::MissedTrips;
 use crate::gtfs_rt::movement_tracker::MovementTracker;
-use crate::gtfs_rt::proto::{Alert, FeedEntity, FeedMessage, TripUpdate, VehiclePosition};
 use crate::gtfs_rt::relayed_networks::RelayedNetworks;
-use crate::gtfs_rt::service_alerts::ServiceAlerts;
-use crate::gtfs_rt::service_days::{ServiceRun, split_run, trip_run};
 use crate::gtfs_rt::service_history::ServiceHistory;
-use crate::gtfs_rt::static_gtfs::StaticGtfs;
 use crate::gtfs_rt::stop_time_memory::StopTimeMemory;
 use crate::gtfs_rt::track_changes::{ChangeTracker, Digest};
 use crate::gtfs_rt::vehicle_fleet::VehicleFleet;
@@ -42,23 +34,13 @@ use crate::gtfs_rt::vehicle_occupancy::VehicleOccupancies;
 use crate::gtfs_rt::vehicle_registry::VehicleRegistry;
 use crate::gtfs_rt::vehicle_timeline::VehicleTimeline;
 use crate::gtfs_rt::verification_feed::VerifiedVehicles;
+use crate::network::{HOME_NETWORK, entity_network};
 use crate::state_cache::load_state;
-use crate::utils::collections::{Id, Map};
-use crate::utils::network::{HOME_NETWORK, entity_network};
-use crate::utils::time::now_seconds;
 
 /// Tous les réseaux que le feed sait publier : TCAR, puis les réseaux relayés.
 pub static ALL_NETWORKS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
     [HOME_NETWORK].into_iter().chain(RELAYED_NETWORKS.iter().map(|network| network.provider)).collect()
 });
-
-/// Quand un flux a été réassemblé, et modifié, pour la dernière fois, en secondes epoch.
-#[derive(Clone, Copy, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FeedClock {
-    pub generated_at: Option<i64>,
-    pub modified_at: Option<i64>,
-}
 
 /// Quand chaque flux a été réassemblé pour la dernière fois, en secondes epoch : ce que l'administration affiche.
 #[derive(Default)]
@@ -104,8 +86,8 @@ pub struct Sources {
 }
 
 pub struct Producer {
-    pub gtfs: Arc<StaticGtfs>,
-    gtfs_imported_at: i64,
+    /// Les infos trafic, les déviations et leur administration ; et le GTFS publié, que tout le reste lit aussi.
+    pub disruptions: Disruptions,
     // Le GTFS dont le flux de vérification tire ses identifiants de course, pour les rapporter au GTFS
     // publié (cf. `match_trip`).
     legacy: LegacyMatcher,
@@ -113,13 +95,6 @@ pub struct Producer {
     /// Les trip updates publiés, reconstruits intégralement à chaque relevé. Les positions des véhicules ont
     /// leur propre registre, persistant celui-là (cf. [`VehicleRegistry`]).
     trip_updates: Map<String, TripUpdate>,
-    /// Les entités des déviations déclarées, reconstruites au même rythme que les trip updates : elles
-    /// dépendent des journées de service et du GTFS statique, pas de l'instant de la requête. Rangées par
-    /// réseau (cf. [`build_detour_entities`]).
-    detour_entities: Map<String, Vec<FeedEntity>>,
-    /// L'itinéraire de chaque course que ces entités déclarent modifiée, jour par jour : c'est sur lui que
-    /// se situent les véhicules déviés (cf. [`VehicleLocator`]).
-    detour_itineraries: DetourItineraries,
     /// Course (cf. [`trip_run`]) → départ annoncé pour cet exemplaire, en secondes epoch. Il n'y figure que
     /// lorsque le flux couvre bien le premier arrêt de la course : passé le départ, il n'en parle plus, et le
     /// deuxième arrêt ne dirait pas quand elle est partie. La journée compte : après minuit, l'exemplaire
@@ -214,21 +189,12 @@ pub struct Producer {
     pub fleet: VehicleFleet,
     pub verified_vehicles: VerifiedVehicles,
     pub journeys: Option<MonitoredJourneys>,
-    pub cartridges: LineCartridges,
     // TAE et TNI : relayés tels quels, sans rien de la vérification qui s'applique à TCAR — hormis le
     // verrou de voiture de TAE (cf. `RelayedBlockLocks`).
     // La ligne et le sens d'une course se lisent dans le GTFS d'abord : la source ne donne pas toujours le sens,
     // dont dépend le quai d'un arrêt éclaté.
     pub relayed_networks: RelayedNetworks,
 
-    pub store: DetourStore,
-    pub alerts: ServiceAlerts,
-    pub analysis_cache: AnalysisCache,
-    // Les modifications se rebâtissent à chaque relevé d'infos trafic, et après chaque saisie : c'est
-    // ce qui tient à jour celles qui valent, et les arrêts à sauter — ceux que l'IA lit comme ceux des
-    // déviations. Le premier relevé attend le réseau, l'index est donc là avant lui — les modifications ne
-    // dépendent pas du flux, et n'ont pas à disparaître de l'interface tant qu'il n'a pas répondu.
-    pub modification_index: ModificationIndex,
     // Les courses TCAR qui ne circulent pas faute de matériel, publiées supprimées (cf. `MissedTrips`).
     // Ce qu'il en savait au dernier arrêt lui revient : le SAE ne redira pas ce qu'il a cessé de publier.
     pub missed_trips: MissedTrips,
@@ -242,8 +208,6 @@ pub struct Producer {
 
     /// Réclame un relevé des trip updates sans attendre la ronde.
     pub trip_updates_wanted: Arc<Notify>,
-    /// Une dépublication programmée a pu être saisie, déplacée ou retirée.
-    pub unpublication_changed: Arc<Notify>,
 }
 
 impl Producer {
@@ -254,14 +218,12 @@ impl Producer {
         // son dernier relevé, et c'est sa dernière position connue qui dit alors d'où il repart.
         // `None` quand il n'y a rien à relire.
         let restored = load_state(STATE_CACHE_PATH, now);
-        let gtfs = Arc::new(sources.gtfs);
+        let disruptions = Disruptions::open(SETTINGS, sources.gtfs)?;
+        let gtfs = disruptions.gtfs.clone();
 
         let mut producer = Self {
             legacy: LegacyMatcher::new(Arc::new(sources.legacy_trips), gtfs.clone()),
-            gtfs_imported_at: now,
             trip_updates: Map::default(),
-            detour_entities: Map::default(),
-            detour_itineraries: DetourItineraries::default(),
             trip_departures: FxHashMap::default(),
             changes: ChangeTracker::default(),
             generated_at: GeneratedAt::default(),
@@ -285,73 +247,26 @@ impl Producer {
             fleet: sources.fleet,
             verified_vehicles: sources.verified_vehicles,
             journeys: sources.journeys,
-            cartridges: LineCartridges::default(),
             relayed_networks: RelayedNetworks::new(RELAYED_NETWORKS),
-            store: DetourStore::open(DETOURS_DB_PATH)?,
-            alerts: ServiceAlerts::default(),
-            analysis_cache: AnalysisCache::load(ALERT_CACHE_PATH),
-            modification_index: ModificationIndex::default(),
             missed_trips: MissedTrips::new(&gtfs, restored.missed_trips, now),
             history: ServiceHistory::open(HISTORY_DB_PATH)?,
             vehicle_timeline: VehicleTimeline::open(VEHICLE_TIMELINE_DB_PATH)?,
             trip_updates_wanted: Arc::default(),
-            unpublication_changed: Arc::default(),
-            gtfs,
+            disruptions,
         };
-        producer.reindex();
-        producer.history.plan(&producer.gtfs, now, now);
+        producer.history.plan(&producer.disruptions.gtfs, now, now);
         Ok(producer)
     }
 
     /// Remplace le GTFS publié : tout ce qui le lit suit au relevé suivant.
     pub fn replace_gtfs(&mut self, gtfs: StaticGtfs) {
-        self.gtfs = Arc::new(gtfs);
-        self.gtfs_imported_at = now_seconds();
-        self.legacy = LegacyMatcher::new(self.legacy.trips().clone(), self.gtfs.clone());
-        println!("✓ Static GTFS updated (new version published).");
+        self.disruptions.replace_gtfs(gtfs);
+        self.legacy = LegacyMatcher::new(self.legacy.trips().clone(), self.disruptions.gtfs.clone());
     }
 
     pub fn replace_legacy_trips(&mut self, trips: LegacyTrips) {
-        self.legacy = LegacyMatcher::new(Arc::new(trips), self.gtfs.clone());
+        self.legacy = LegacyMatcher::new(Arc::new(trips), self.disruptions.gtfs.clone());
         println!("✓ Legacy GTFS updated (new version published).");
-    }
-
-    pub fn gtfs_imported_at(&self) -> i64 {
-        self.gtfs_imported_at
-    }
-
-    /// Rebâtit les modifications et les infos trafic résolues (cf. [`ModificationIndex`]).
-    pub fn reindex(&mut self) {
-        let Self { modification_index, store, gtfs, alerts, .. } = self;
-        if let Err(cause) = modification_index.reindex(store, gtfs, &alerts.alerts, now_seconds()) {
-            eprintln!("✘ Failed to index modifications: {cause:#}");
-        }
-    }
-
-    // Le GTFS dont le flux de vérification tire ses identifiants de course, pour les rapporter au GTFS
-    // publié (cf. `match_trip`).
-    pub fn refresh(&mut self) {
-        self.reindex();
-        self.rebuild();
-    }
-
-    /// Véhicule → date du plus récent relevé que le SAE en a donné, en secondes epoch. Un relevé plus
-    /// ancien est un reliquat : le SAE garde, à côté de la course en cours, des entités figées à leur
-    /// dernier relevé — course achevée, course d'une autre voiture. Quand la course en cours sort sous un
-    /// autre véhicule, ou manque au relevé, c'est l'une d'elles qui reste la plus fraîche, et la relayer
-    /// ramène le véhicule en arrière avec sa vieille date. Mesuré le 2026-12-03 : 183 fois en 30 min sur
-    /// 60 véhicules, 307 m de recul en médiane (jusqu'à 4,3 km) ; le bon relevé revient 20 s plus tard.
-    ///
-    /// Tenue à part de `source_seen_at`, qui mêle les dates des autres flux : seule une date du SAE
-    /// périme un relevé du SAE. Reprise du cache d'état au démarrage (cf. `load_state`) : vide, elle laissait
-    /// passer au premier relevé l'entité figée d'un véhicule dont la course en cours manquait — le
-    /// 2026-12-03, au déploiement de 21:18, le 6520 est revenu de deux minutes en arrière, à Martainville.
-    pub fn rebuild(&mut self) {
-        self.rebuild_detour_entities();
-        self.stamp_trip_updates();
-        // Publier ou dépublier une info trafic, ou en saisir les périodes, change aussi ce que le flux d'alertes republie.
-        self.stamp_alerts();
-        self.unpublication_changed.notify_one();
     }
 
     /// Relève les trip updates sans attendre la ronde : un rétablissement s'y voit aussitôt.
@@ -359,32 +274,18 @@ impl Producer {
         self.trip_updates_wanted.notify_one();
     }
 
-    /// Réassemble les entités des déviations déclarées. Appelée à chaque relevé — les journées de service
-    /// tournent, les courses finissent de circuler — et juste après un enregistrement depuis l'interface,
-    /// pour que ce qu'on vient de saisir soit dans le feed suivant et non vingt secondes plus tard.
-    ///
-    /// Elle ne touche à rien d'autre que `store.detour_entities` et `store.detour_itineraries` : une
-    /// déclaration incomplète ou une shape qui ne se recoud pas se traduit par des entités en moins, jamais
-    /// par un feed en échec.
+    /// Réassemble les entités des déviations déclarées. Appelée à chaque relevé et après chaque saisie (cf.
+    /// [`Disruptions::rebuild_entities`]).
     fn rebuild_detour_entities(&mut self) {
         let now = now_seconds();
-        let built = build_detour_entities(
-            &self.gtfs,
-            &self.modification_index.modifications,
-            &self.modification_index.cancel_index,
-            |run| self.is_missed(run, now),
-            &self.store.provisional_stops,
-            now,
-        );
-        self.detour_entities = built.entities;
-        self.detour_itineraries = built.itineraries;
+        let missed_trips = &self.missed_trips;
+        self.disruptions.rebuild_entities(|run| is_missed(missed_trips, run, now), now);
         self.generated_at.trip_modifications = Some(now);
     }
 
     /// Vrai si la course (cf. [`trip_run`]) est publiée supprimée, faute de matériel ou à la main.
     fn is_missed(&self, run: &str, now: i64) -> bool {
-        let (trip_id, date) = split_run(run);
-        self.missed_trips.is_cancelled(trip_id, date, now)
+        is_missed(&self.missed_trips, run, now)
     }
 
     // --- Ce qui se publie
@@ -418,14 +319,6 @@ impl Producer {
         self.trip_updates.iter().filter(|(id, _)| networks.contains(&entity_network(id)))
     }
 
-    /// Les modifications à émettre. Un arrêt provisoire que désignent deux réseaux figure sous chacun : il
-    /// ne sort qu'une fois.
-    pub fn published_detour_entities<'a>(&'a self, networks: &[&str]) -> Vec<&'a FeedEntity> {
-        let mut known = FxHashSet::default();
-        let entities = networks.iter().filter_map(|network| self.detour_entities.get(*network)).flatten();
-        entities.filter(|entity| known.insert(entity.id.as_deref())).collect()
-    }
-
     /// La dernière modification d'un flux, la plus récente parmi les réseaux demandés (cf. `changes`).
     pub fn modified_at(&self, feed: &str, networks: &[&str]) -> i64 {
         networks.iter().map(|network| self.changes.modified_at(&format!("{feed}:{network}"))).max().unwrap_or(0)
@@ -454,15 +347,42 @@ impl Producer {
             for (id, trip_update) in self.published_trip_updates(&[network]) {
                 content.add(id, trip_update);
             }
-            for entity in self.published_detour_entities(&[network]) {
+            for entity in self.disruptions.published_entities(&[network]) {
                 content.add("", entity);
             }
             self.changes.stamp(&format!("trip-updates:{network}"), content, now);
         }
     }
+}
 
-    /// Où en est chaque flux : infos trafic, modifications, trip updates.
-    pub fn feed_clocks(&self) -> [FeedClock; 3] {
+impl Host for Producer {
+    fn disruptions(&self) -> &Disruptions {
+        &self.disruptions
+    }
+
+    fn disruptions_mut(&mut self) -> &mut Disruptions {
+        &mut self.disruptions
+    }
+
+    fn publish_detours(&mut self) {
+        self.rebuild_detour_entities();
+        self.stamp_trip_updates();
+    }
+
+    /// Date les infos trafic de chaque réseau, comme `stamp_trip_updates` les trip updates.
+    fn publish_alerts(&mut self) {
+        let now = now_seconds();
+        self.generated_at.service_alerts = Some(now);
+        for network in ALL_NETWORKS.iter() {
+            let mut content = Digest::default();
+            for entity in self.disruptions.published_alerts(&[network]) {
+                content.add("", &entity);
+            }
+            self.changes.stamp(&format!("service-alerts:{network}"), content, now);
+        }
+    }
+
+    fn feed_clocks(&self) -> [FeedClock; 3] {
         let modified = |feed: &str| Some(self.modified_at(feed, &ALL_NETWORKS));
         [
             FeedClock { generated_at: self.generated_at.service_alerts, modified_at: modified("service-alerts") },
@@ -471,12 +391,17 @@ impl Producer {
         ]
     }
 
-    /// Voiture (cf. `voiture_of`) → véhicule → dernière fois qu'on l'y a vu publié, en secondes epoch, depuis
-    /// moins de `VOITURE_CREW_MEMORY`. C'est ce qui dit si une voiture roule, et si celle qu'un bus
-    /// quitte est reprise par un autre (cf. `has_crew`).
-    pub fn received_alert(&self, alert_number: &str) -> Option<&Alert> {
-        self.alerts.entities().iter().find(|entity| entity.alert_number == alert_number).map(|entity| &entity.alert)
+    fn counts(&self) -> Vec<(&'static str, usize)> {
+        // Celles qui sont supprimées en ce moment : une course arrivée à son terminus ne compte plus, une
+        // course dont le départ n'est pas venu pas encore.
+        vec![("missedTrips", self.missed_trips.counts(&self.disruptions.gtfs, now_seconds()).ongoing)]
     }
+}
+
+/// Vrai si la course (cf. [`trip_run`]) est publiée supprimée, faute de matériel ou à la main.
+fn is_missed(missed_trips: &MissedTrips, run: &str, now: i64) -> bool {
+    let (trip_id, date) = split_run(run);
+    missed_trips.is_cancelled(trip_id, date, now)
 }
 
 /// La clé d'une course et de sa journée (cf. [`trip_run`]).
@@ -489,5 +414,5 @@ fn run_key(run: &ServiceRun) -> String {
 fn is_fresh_feed(feed: Option<&FeedMessage>, now: i64) -> bool {
     let Some(feed) = feed.filter(|feed| !feed.entity.is_empty()) else { return false };
     let timestamp = feed.header.as_ref().and_then(|header| header.timestamp).unwrap_or(0);
-    now - timestamp <= crate::config::MISSED_TRIP_FEED_STALENESS
+    now - timestamp as i64 <= crate::config::MISSED_TRIP_FEED_STALENESS
 }

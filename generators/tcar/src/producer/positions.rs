@@ -1,6 +1,20 @@
 //! Le relevé des positions : quelle course assure chaque véhicule, et ce qu'on en publie.
 use std::sync::Arc;
 
+use gtfsrt_common::gtfs_rt::{
+    FeedMessage, Position, TripDescriptor, TripScheduleRelationship, VehicleDescriptor, VehiclePosition,
+    VehicleStopStatus,
+};
+use gtfsrt_disruptions::detours::itinerary::detoured_run;
+use gtfsrt_disruptions::gtfs_rt::service_days::{
+    ServiceDay, ServiceRun, resolve_nearest_run, resolve_service_run, service_days,
+};
+use gtfsrt_disruptions::gtfs_rt::static_gtfs::{StaticGtfs, StopContext, canonical_stop_id, start_time_of};
+use gtfsrt_disruptions::gtfs_rt::trip_schedules::{Schedule, TripStop};
+use gtfsrt_disruptions::network::local_id;
+use gtfsrt_disruptions::utils::collections::{Id, Map, Set};
+use gtfsrt_disruptions::utils::geometry::{coordinates_of, haversine, project_on_shape};
+use gtfsrt_disruptions::utils::time::now_seconds;
 use rustc_hash::FxHashSet;
 
 use super::run_times::{RunTimes, voiture_of};
@@ -13,16 +27,9 @@ use crate::config::{
     PULL_OUT_ATTACHMENT_LEAD, STATE_CACHE_PATH, STOPPED_AT_RADIUS, UNDEPARTED_RADIUS, VEHICLE_MEMORY_DURATION,
     VEHICLE_STALENESS, VERIFICATION_STALENESS, VOITURE_CREW_MEMORY,
 };
-use crate::detours::itinerary::detoured_run;
 use crate::gtfs_rt::movement_tracker::{Movement, PositionSource};
-use crate::gtfs_rt::proto::{
-    FeedMessage, Position, TripDescriptor, VehicleDescriptor, VehiclePosition, stop_status, trip_schedule,
-};
-use crate::gtfs_rt::service_days::{ServiceDay, ServiceRun, resolve_nearest_run, resolve_service_run, service_days};
 use crate::gtfs_rt::service_history::VehicleObservation;
 use crate::gtfs_rt::source_vehicles::{current_vehicle_records, source_vehicle_id};
-use crate::gtfs_rt::static_gtfs::{StaticGtfs, StopContext, canonical_stop_id, start_time_of};
-use crate::gtfs_rt::trip_schedules::{Schedule, TripStop};
 use crate::gtfs_rt::vehicle_locator::{VehicleLocation, has_route};
 use crate::gtfs_rt::vehicle_registry::awaits_departure;
 use crate::gtfs_rt::vehicle_timeline::{PublishedState, TimelineRecord};
@@ -31,11 +38,8 @@ use crate::gtfs_rt::verify_vehicle::{
     ObservedVehicle, Verification, VerifiedBy, contradicts_destination, destination_stop, is_depot_destination,
     pull_out_destination, verify_vehicle,
 };
+use crate::network::HOME_NETWORK;
 use crate::state_cache::{ProducerState, save_state};
-use crate::utils::collections::{Id, Map, Set};
-use crate::utils::geometry::{Coordinates, haversine, project_on_shape};
-use crate::utils::network::{HOME_NETWORK, local_id};
-use crate::utils::time::now_seconds;
 
 /// Un relevé à traiter : la course annoncée au véhicule, et la position qu'on en retient.
 struct VehicleRecord {
@@ -109,7 +113,7 @@ struct Sighting {
     vehicle_id: Id,
     position: Position,
     timestamp: i64,
-    occupancy_status: Option<i64>,
+    occupancy_status: Option<i32>,
 }
 
 /// Le décompte d'un relevé, pour sa ligne de synthèse.
@@ -175,10 +179,6 @@ fn minutes(seconds: i64) -> i64 {
     (seconds + 30).div_euclid(60)
 }
 
-fn coordinates(position: &Position) -> Coordinates {
-    Coordinates { latitude: position.latitude.unwrap_or(0.0), longitude: position.longitude.unwrap_or(0.0) }
-}
-
 impl Producer {
     pub fn receive_positions(&mut self, feed: Option<FeedMessage>) {
         let now = now_seconds();
@@ -189,7 +189,7 @@ impl Producer {
         let forgotten = self.forget_vehicles(now);
         self.record_crews(now);
 
-        let gtfs = self.gtfs.clone();
+        let gtfs = self.disruptions.gtfs.clone();
         let days = service_days(&gtfs, &[-1, 0, 1]);
         let round = Round { gtfs, days, now };
         let mut tally = Tally::default();
@@ -304,7 +304,7 @@ impl Producer {
             let id = vehicle.vehicle.as_ref().and_then(|vehicle| vehicle.id.as_deref());
             let trip_id = vehicle.trip.as_ref().and_then(announced_trip);
             let Some((vehicle_id, trip_id)) = id.and_then(source_vehicle_id).zip(trip_id) else { continue };
-            if now - vehicle.timestamp.unwrap_or(0) <= VEHICLE_STALENESS {
+            if now - vehicle.timestamp.unwrap_or(0) as i64 <= VEHICLE_STALENESS {
                 sae_trips.entry(vehicle_id).or_default().insert(trip_id.into());
             }
         }
@@ -316,7 +316,7 @@ impl Producer {
             let Some(vehicle_id) = id.and_then(source_vehicle_id).filter(|_| vehicle.position.is_some()) else {
                 continue;
             };
-            let recorded_at = vehicle.timestamp.unwrap_or(0);
+            let recorded_at = vehicle.timestamp.unwrap_or(0) as i64;
             if recorded_at < self.freshest_sae_record.get(&vehicle_id).copied().unwrap_or(0) {
                 outdated += 1;
                 continue;
@@ -333,10 +333,10 @@ impl Producer {
 
             // Ni position Astuce assez fraîche, ni relevé SAE : rien à situer ce tour-ci.
             let (source, position, timestamp) = match verified.filter(|_| age <= PREFERRED_POSITION_STALENESS) {
-                Some(verified) => (PositionSource::Astuce, verified.position.clone(), verified.recorded_at),
+                Some(verified) => (PositionSource::Astuce, verified.position, verified.recorded_at),
                 None => {
                     let from_sae = from_sae?;
-                    (PositionSource::Cityway, from_sae.position.clone()?, from_sae.timestamp.unwrap_or(0))
+                    (PositionSource::Cityway, from_sae.position?, from_sae.timestamp.unwrap_or(0) as i64)
                 }
             };
 
@@ -344,7 +344,7 @@ impl Producer {
                 self.legacy.match_trip(trip_id).unwrap_or_else(|| format!("{HOME_NETWORK}:{trip_id}").into())
             });
             let sae_trip = from_sae.and_then(|vehicle| vehicle.trip.as_ref());
-            let sae_sequence = from_sae.map(|vehicle| vehicle.current_stop_sequence.unwrap_or(0));
+            let sae_sequence = from_sae.map(|vehicle| i64::from(vehicle.current_stop_sequence.unwrap_or(0)));
 
             let legacy = verified.zip(legacy_trip_id.as_ref()).filter(|_| age <= LEGACY_TRIP_STALENESS);
             let (trip, current_stop_sequence, recorded_at) = match legacy {
@@ -352,13 +352,13 @@ impl Producer {
                     let trip = TripDescriptor {
                         trip_id: Some(trip_id.to_string()),
                         route_id: Some(verified.route_id.to_string()),
-                        direction_id: Some(verified.direction_id),
+                        direction_id: Some(verified.direction_id as u32),
                         ..Default::default()
                     };
                     let same_trip = sae_trip.and_then(announced_trip) == Some(&**trip_id);
                     (Some(trip), sae_sequence.filter(|_| same_trip), timestamp)
                 }
-                None => (sae_trip.cloned(), sae_sequence, from_sae?.timestamp.unwrap_or(0)),
+                None => (sae_trip.cloned(), sae_sequence, from_sae?.timestamp.unwrap_or(0) as i64),
             };
 
             let retained = trip.as_ref().and_then(announced_trip);
@@ -564,7 +564,7 @@ impl Producer {
                     ..Default::default()
                 }),
                 position: Some(sighting.position),
-                timestamp: Some(timestamp),
+                timestamp: Some(timestamp as u64),
                 occupancy_status,
                 ..Default::default()
             };
@@ -586,7 +586,7 @@ impl Producer {
         // dans l'autre, n'en dit rien.
         let direction_id = match &pull_out {
             Some(pull_out) => round.direction_of(&pull_out.run.trip_id).unwrap_or(0),
-            None => announced.direction_id.unwrap_or(0),
+            None => announced.direction_id.unwrap_or(0).into(),
         };
         // La course de relève se publie dans son propre sens. La vérification, elle, reste faite sur le sens
         // de l'annonce : le flux Astuce reprend la course que lui donne le SAE, et démentirait le bon.
@@ -708,7 +708,7 @@ impl Producer {
             Some(VehicleLocation {
                 current_stop_sequence: Some(first.stop_sequence),
                 stop_id: first.stop_id.clone(),
-                current_status: stop_status::INCOMING_AT,
+                current_status: VehicleStopStatus::IncomingAt as i32,
             })
         });
 
@@ -730,18 +730,21 @@ impl Producer {
             trip: Some(TripDescriptor {
                 trip_id: Some(trip_id.to_string()),
                 route_id: Some(route_id.to_string()),
-                direction_id: Some(published_direction_id),
+                direction_id: Some(published_direction_id as u32),
                 start_time: start_time_of(gtfs, &trip_id),
                 start_date: run.as_ref().map(|run| run.date.to_string()),
-                schedule_relationship: Some(trip_schedule::SCHEDULED),
+                schedule_relationship: Some(TripScheduleRelationship::Scheduled as i32),
                 ..Default::default()
             }),
             vehicle: Some(VehicleDescriptor { id: Some(format!("TCAR:{vehicle_id}")), ..Default::default() }),
             position: Some(sighting.position),
-            current_stop_sequence: location.as_ref().and_then(|location| location.current_stop_sequence),
+            current_stop_sequence: location
+                .as_ref()
+                .and_then(|location| location.current_stop_sequence)
+                .map(|sequence| sequence as u32),
             stop_id,
             current_status: location.as_ref().map(|location| location.current_status),
-            timestamp: Some(timestamp),
+            timestamp: Some(timestamp as u64),
             occupancy_status,
             ..Default::default()
         };
@@ -798,7 +801,7 @@ impl Producer {
         tally: &mut Tally,
     ) -> Option<VehicleLocation> {
         let location =
-            self.locator.locate(&round.gtfs, &self.detour_itineraries, vehicle_id, trip_id, position, round.now);
+            self.locator.locate(&round.gtfs, &self.disruptions.itineraries, vehicle_id, trip_id, position, round.now);
         if location.is_none() {
             tally.unlocated += 1;
         }
@@ -901,18 +904,18 @@ impl Producer {
         });
         let Some(last) = strayed else {
             self.undeparted_snapshots.remove(vehicle_id);
-            return record.position.clone();
+            return record.position;
         };
 
-        let at = coordinates(&record.position);
+        let at = coordinates_of(&record.position);
         let signature = format!("{},{},{}", at.latitude, at.longitude, record.position.bearing.unwrap_or(0.0));
         if self.undeparted_snapshots.get(vehicle_id).is_some_and(|snapshot| *snapshot != signature) {
             self.undeparted_snapshots.remove(vehicle_id);
-            return record.position.clone();
+            return record.position;
         }
         self.undeparted_snapshots.insert(vehicle_id.clone(), signature);
         tally.undeparted += 1;
-        last.clone()
+        *last
     }
 
     /// Un bus reste sur sa voiture : dit ce qu'il faut faire de la course `claimed` que la source lui annonce.
@@ -1214,7 +1217,7 @@ impl Producer {
             let pulled_out = self.pull_outs.get(vehicle_id).is_some_and(|pulled| pulled.trip_id == *trip_id);
             let off_route = !pulled_out
                 && !confirmed
-                && has_route(&round.gtfs, &self.detour_itineraries, trip_id, now)
+                && has_route(&round.gtfs, &self.disruptions.itineraries, trip_id, now)
                 && assignment.moved_at - last_on_route > OFF_ROUTE_LIMIT;
             // Le véhicule qu'on n'a pas vu ce tour-ci — relevé figé, relève au terminus — garde une course que
             // sa destination dément : on la lui retire aussi (cf. `DESTINATION_STOPS`).
@@ -1256,7 +1259,7 @@ impl Producer {
             let terminus = gtfs.trip_stop_sequences.get(&run.trip_id).and_then(|schedule| schedule.last());
             let at_terminus = terminus
                 .zip(entity.current_stop_sequence)
-                .is_some_and(|(terminus, sequence)| sequence >= terminus.stop_sequence);
+                .is_some_and(|(terminus, sequence)| i64::from(sequence) >= terminus.stop_sequence);
             self.missed_trips.observe_vehicle(&run, at_terminus, *now);
         }
 
@@ -1339,7 +1342,7 @@ impl Producer {
             }
 
             let Some(shape) = gtfs.shapes.get(&meta.shape_id) else { continue };
-            let projection = project_on_shape(shape, coordinates(position), None);
+            let projection = project_on_shape(shape, coordinates_of(position), None);
             let Some(projection) = projection.filter(|projection| projection.offset <= MAX_SHAPE_OFFSET) else {
                 continue;
             };
@@ -1450,7 +1453,7 @@ impl Producer {
     fn record_crews(&mut self, now: i64) {
         for assignment in self.registry.assignments(now) {
             let run = ServiceRun { trip_id: assignment.trip_id, date: assignment.date };
-            if let Some(voiture) = voiture_of(&self.gtfs, &run) {
+            if let Some(voiture) = voiture_of(&self.disruptions.gtfs, &run) {
                 self.voiture_crews.entry(voiture).or_default().insert(assignment.vehicle_id, now);
             }
         }
@@ -1521,8 +1524,8 @@ impl Producer {
         round: &Round,
     ) -> Option<ServiceRun> {
         let Round { gtfs, now, .. } = round;
-        let location = location.filter(|location| location.current_status == stop_status::STOPPED_AT)?;
-        let end = detoured_run(&self.detour_itineraries, &run.trip_id, *now)?.itinerary.stops.last()?;
+        let location = location.filter(|location| location.current_status == VehicleStopStatus::StoppedAt as i32)?;
+        let end = detoured_run(&self.disruptions.itineraries, &run.trip_id, *now)?.itinerary.stops.last()?;
         let terminus = gtfs.trip_stop_sequences.get(&run.trip_id)?.last()?;
         if end.stop_id == *terminus.stop_id || location.stop_id != end.stop_id {
             return None;
@@ -1571,7 +1574,8 @@ impl Producer {
         }
 
         let entity = self.registry.entity(vehicle_id)?;
-        let located = stops.iter().position(|stop| Some(stop.stop_sequence) == entity.current_stop_sequence)?;
+        let located =
+            stops.iter().position(|stop| Some(stop.stop_sequence) == entity.current_stop_sequence.map(i64::from))?;
         if located + 2 < stops.len() || *now < self.times(round).arrival(run)? {
             return None;
         }
@@ -1594,24 +1598,24 @@ impl Producer {
         // À quai au premier arrêt de la course suivante : le GTFS dit sur lequel elle part, la source ne
         // le sait pas.
         let platform = gtfs.stop_coordinates.get(origin.stop_id).map(|at| Position {
-            latitude: Some(at.latitude),
-            longitude: Some(at.longitude),
+            latitude: Some(at.latitude as f32),
+            longitude: Some(at.longitude as f32),
             ..Default::default()
         });
         let entity = VehiclePosition {
             trip: Some(TripDescriptor {
                 trip_id: Some(next.trip_id.to_string()),
                 route_id: Some(next_meta.route_id.to_string()),
-                direction_id: Some(next_meta.direction_id),
+                direction_id: Some(next_meta.direction_id as u32),
                 start_time: start_time_of(gtfs, &next.trip_id),
                 start_date: Some(run.date.to_string()),
-                schedule_relationship: Some(trip_schedule::SCHEDULED),
+                schedule_relationship: Some(TripScheduleRelationship::Scheduled as i32),
                 ..Default::default()
             }),
-            position: platform.or_else(|| entity.position.clone()),
-            current_stop_sequence: Some(origin.stop_sequence),
+            position: platform.or(entity.position),
+            current_stop_sequence: Some(origin.stop_sequence as u32),
             stop_id: Some(origin.stop_id.to_string()),
-            current_status: Some(stop_status::STOPPED_AT),
+            current_status: Some(VehicleStopStatus::StoppedAt as i32),
             ..entity.clone()
         };
         Some((next, entity))
@@ -1638,15 +1642,15 @@ impl Producer {
                 let vehicle_id: Id = filled(vehicle?.id.as_ref())?;
                 let position = entity.position.as_ref()?;
                 let trip = entity.trip.as_ref();
-                let at = coordinates(position);
+                let at = coordinates_of(position);
                 let mut state = PublishedState {
-                    position_at: entity.timestamp.filter(|timestamp| *timestamp != 0),
+                    position_at: entity.timestamp.filter(|timestamp| *timestamp != 0).map(|timestamp| timestamp as i64),
                     latitude: at.latitude,
                     longitude: at.longitude,
                     bearing: position.bearing.map(|bearing| (bearing + 0.5).floor() as i64),
                     label: filled(vehicle?.label.as_ref()),
                     route_id: trip.and_then(|trip| filled(trip.route_id.as_ref())),
-                    direction_id: trip.and_then(|trip| trip.direction_id),
+                    direction_id: trip.and_then(|trip| trip.direction_id).map(i64::from),
                     trip_id: trip.and_then(|trip| filled(trip.trip_id.as_ref())),
                     service_date: match &run {
                         Some(run) => Some(run.date.clone()),
@@ -1654,8 +1658,8 @@ impl Producer {
                     },
                     block_id: None,
                     stop_id: filled(entity.stop_id.as_ref()),
-                    stop_sequence: entity.current_stop_sequence,
-                    stop_status: entity.current_status,
+                    stop_sequence: entity.current_stop_sequence.map(i64::from),
+                    stop_status: entity.current_status.map(i64::from),
                     reference_stop_id: None,
                     scheduled_at: None,
                     delay: None,
@@ -1687,7 +1691,7 @@ impl Producer {
             return;
         };
 
-        let stopped = state.stop_status == Some(stop_status::STOPPED_AT);
+        let stopped = state.stop_status == Some(VehicleStopStatus::StoppedAt as i64);
         let previous = if stopped { None } else { index.checked_sub(1).and_then(|previous| stops.get(previous)) };
         let reference = previous.unwrap_or(current);
         state.reference_stop_id = Some(reference.stop_id.clone());
@@ -1702,7 +1706,7 @@ impl Producer {
         let updates = trip_update.map_or(&[][..], |trip_update| &trip_update.stop_time_update);
         let at = |stop: &TripStop| {
             updates.iter().find(|update| match update.stop_sequence {
-                Some(sequence) => sequence == stop.stop_sequence,
+                Some(sequence) => i64::from(sequence) == stop.stop_sequence,
                 None => update.stop_id.as_deref() == Some(&**stop.stop_id),
             })
         };
@@ -1721,13 +1725,14 @@ impl Producer {
     /// Le prochain arrêt localisé, tel qu'il s'écrit au journal.
     fn describe_location(&self, location: Option<&VehicleLocation>) -> String {
         let Some(location) = location else { return "arrêt inconnu".to_owned() };
-        let status = match location.current_status {
-            stop_status::STOPPED_AT => "à quai",
-            stop_status::INCOMING_AT => "approche",
+        let status = match VehicleStopStatus::try_from(location.current_status) {
+            Ok(VehicleStopStatus::StoppedAt) => "à quai",
+            Ok(VehicleStopStatus::IncomingAt) => "approche",
             _ => "vers",
         };
-        let provisional = || self.store.provisional_stops.get(&*location.stop_id).map(|stop| stop.fields.name.as_str());
-        let name = self.gtfs.stop_names.get(&location.stop_id).map(String::as_str).or_else(provisional);
+        let provisional =
+            || self.disruptions.store.provisional_stops.get(&*location.stop_id).map(|stop| stop.fields.name.as_str());
+        let name = self.disruptions.gtfs.stop_names.get(&location.stop_id).map(String::as_str).or_else(provisional);
         // Un arrêt de substitution n'a pas de rang dans la course d'origine (cf. `ItineraryStop`).
         let rank = location.current_stop_sequence.map_or("dévié".to_owned(), |sequence| format!("#{sequence}"));
         format!("{status} {} {rank}", name.unwrap_or(&location.stop_id))
@@ -1799,7 +1804,7 @@ fn is_at_origin(gtfs: &StaticGtfs, trip_id: &str, position: &Position) -> bool {
     let origin = gtfs.trip_stop_sequences.get(trip_id).and_then(|schedule| schedule.first());
     origin
         .and_then(|origin| gtfs.stop_coordinates.get(origin.stop_id))
-        .is_some_and(|origin| haversine(coordinates(position), *origin) <= ORIGIN_RADIUS)
+        .is_some_and(|origin| haversine(coordinates_of(position), *origin) <= ORIGIN_RADIUS)
 }
 
 /// Vrai si le relevé place au-delà du deuxième arrêt de la course, de plus de `UNDEPARTED_RADIUS`,
@@ -1824,8 +1829,8 @@ fn strayed_from_origin(
 
     let origin_at = gtfs.stop_coordinates.get(origin.stop_id);
     let Some((origin_at, second_at)) = origin_at.zip(gtfs.stop_coordinates.get(second.stop_id)) else { return false };
-    haversine(coordinates(last_position), *origin_at) <= UNDEPARTED_RADIUS
-        && haversine(coordinates(position), *origin_at) > haversine(*second_at, *origin_at) + UNDEPARTED_RADIUS
+    haversine(coordinates_of(last_position), *origin_at) <= UNDEPARTED_RADIUS
+        && haversine(coordinates_of(position), *origin_at) > haversine(*second_at, *origin_at) + UNDEPARTED_RADIUS
 }
 
 /// Ce que l'historique des voitures retient d'une position publiée sur une course : le véhicule, le quai
@@ -1839,9 +1844,9 @@ fn observation_of(entity: &VehiclePosition, run: ServiceRun) -> Option<VehicleOb
         run,
         vehicle_id: id.into(),
         stop_id: filled(entity.stop_id.as_ref()),
-        stop_sequence: entity.current_stop_sequence,
-        stopped_at: entity.current_status == Some(stop_status::STOPPED_AT),
-        timestamp: entity.timestamp.filter(|timestamp| *timestamp != 0),
+        stop_sequence: entity.current_stop_sequence.map(i64::from),
+        stopped_at: entity.current_status == Some(VehicleStopStatus::StoppedAt as i32),
+        timestamp: entity.timestamp.filter(|timestamp| *timestamp != 0).map(|timestamp| timestamp as i64),
     })
 }
 

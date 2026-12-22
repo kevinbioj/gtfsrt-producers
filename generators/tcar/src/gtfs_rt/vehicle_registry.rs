@@ -1,11 +1,11 @@
 use std::cmp::Reverse;
 
+use gtfsrt_common::gtfs_rt::{Position, TripDescriptor, VehiclePosition};
+use gtfsrt_disruptions::utils::collections::{Id, Map};
 use serde::{Deserialize, Serialize};
 
-use super::proto::{Position, TripDescriptor, VehiclePosition};
 use super::vehicle_locator::VehicleLocation;
 use crate::config::{DEPARTURE_GRACE, VEHICLE_MEMORY_DURATION, VEHICLE_STALENESS};
-use crate::utils::collections::{Id, Map};
 
 /// Vrai tant que la course dont le départ est donné n'a pas dépassé son heure de plus de
 /// [`DEPARTURE_GRACE`] : le véhicule qui l'assure est alors à son terminus, en attente ou tout juste
@@ -162,7 +162,7 @@ impl VehicleRegistry {
     /// jamais été publié, ou s'il l'a été sans course (haut-le-pied).
     pub fn runs_on(&self, vehicle_id: &str, route_id: &str, direction_id: i64) -> bool {
         self.descriptor(vehicle_id).is_some_and(|trip| {
-            trip.route_id.as_deref() == Some(route_id) && trip.direction_id.unwrap_or(0) == direction_id
+            trip.route_id.as_deref() == Some(route_id) && i64::from(trip.direction_id.unwrap_or(0)) == direction_id
         })
     }
 
@@ -269,12 +269,12 @@ impl VehicleRegistry {
         vehicle_id: &str,
         position: Position,
         moved_at: i64,
-        occupancy_status: Option<i64>,
+        occupancy_status: Option<i32>,
         location: Option<VehicleLocation>,
     ) -> bool {
         let Some(registered) = self.vehicles.get_mut(vehicle_id) else { return false };
         registered.entity.position = Some(position);
-        registered.entity.timestamp = Some(moved_at);
+        registered.entity.timestamp = Some(moved_at as u64);
         registered.entity.occupancy_status = occupancy_status;
         if let Some(location) = location {
             location.apply(&mut registered.entity);
