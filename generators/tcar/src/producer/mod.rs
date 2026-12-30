@@ -2,8 +2,9 @@
 //!
 //! Tout tient dans une seule structure, derrière un seul verrou : un relevé la remanie d'un bloc, et une
 //! requête la lit entre deux relevés. Les téléchargements et la lecture des archives se font hors du verrou.
+mod legacy_relay;
 mod positions;
-mod run_times;
+pub(crate) mod run_times;
 mod trip_updates;
 
 use std::sync::{Arc, LazyLock};

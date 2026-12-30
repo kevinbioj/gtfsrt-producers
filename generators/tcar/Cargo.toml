@@ -31,3 +31,8 @@ rustc-hash.workspace = true
 serde = { workspace = true, features = ["rc"] }
 serde_json = { workspace = true, features = ["preserve_order", "raw_value"] }
 tokio = { workspace = true, features = ["sync"] }
+
+[dev-dependencies]
+jiff.workspace = true
+tempfile.workspace = true
+zip.workspace = true

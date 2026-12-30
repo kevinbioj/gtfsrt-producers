@@ -2,6 +2,7 @@ use std::cmp::Reverse;
 
 use gtfsrt_common::gtfs_rt::{Position, TripDescriptor, VehiclePosition};
 use gtfsrt_disruptions::utils::collections::{Id, Map};
+use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
 
 use super::vehicle_locator::VehicleLocation;
@@ -214,7 +215,10 @@ impl VehicleRegistry {
     /// l'attribue à un second véhicule, mais pas qu'un véhicule sorti du feed y revienne avec celle qu'un
     /// autre a reprise entre-temps : son rafraîchissement la lui laisse. Rend les véhicules qui l'ont
     /// perdue.
-    pub fn dedupe(&mut self, now_seconds: i64) -> Vec<Released> {
+    ///
+    /// Un véhicule de `relayed` garde toujours la sienne : elle est publiée telle que la source la dit (cf.
+    /// `LEGACY_RELAYED_LINES`), fût-ce avec un autre.
+    pub fn dedupe(&mut self, now_seconds: i64, relayed: &FxHashSet<Id>) -> Vec<Released> {
         let mut by_run: Map<(Id, Id), Vec<Assignment>> = Map::default();
         for assignment in self.assignments(now_seconds) {
             by_run.entry((assignment.trip_id.clone(), assignment.date.clone())).or_default().push(assignment);
@@ -222,9 +226,10 @@ impl VehicleRegistry {
 
         let mut released = Vec::new();
         for mut holders in by_run.into_values().filter(|holders| holders.len() > 1) {
-            holders.sort_by_key(|holder| Reverse(holder.assigned_at));
+            holders.sort_by_key(|holder| Reverse((relayed.contains(&holder.vehicle_id), holder.assigned_at)));
             let kept_by = holders[0].vehicle_id.clone();
-            for Assignment { vehicle_id, trip_id, .. } in holders.into_iter().skip(1) {
+            let lost = holders.into_iter().skip(1).filter(|holder| !relayed.contains(&holder.vehicle_id));
+            for Assignment { vehicle_id, trip_id, .. } in lost {
                 self.release(&vehicle_id);
                 released.push(Released { vehicle_id, trip_id, kept_by: kept_by.clone() });
             }
@@ -239,6 +244,14 @@ impl VehicleRegistry {
         if let Some(registered) = self.vehicles.get_mut(vehicle_id) {
             registered.held_until = Some(until);
         }
+    }
+
+    /// Retire les entrées d'une ligne dont le véhicule n'est pas retenu par `keep`.
+    pub fn retain_on(&mut self, on_line: impl Fn(&str) -> bool, keep: impl Fn(&Id) -> bool) {
+        self.vehicles.retain(|vehicle_id, registered| {
+            let route_id = registered.entity.trip.as_ref().and_then(|trip| trip.route_id.as_deref());
+            !route_id.is_some_and(&on_line) || keep(vehicle_id)
+        });
     }
 
     /// Remplace intégralement l'entrée du véhicule par ce que la source vient d'en dire.

@@ -90,6 +90,24 @@ pub const VERIFICATION_FEED_INTERVAL: Duration = VEHICLE_POSITIONS_INTERVAL;
 /// un véhicule que seul ce flux voit (cf. `match_trip`). Retéléchargé, comme le GTFS publié, au
 /// seul changement de son Last-Modified (cf. `GTFS_CHECK_INTERVAL`).
 pub const LEGACY_GTFS_URL: &str = "https://exs.tcar.cityway.fr/gtfs.aspx?key=TCAR&operatorCode=ASTUCE";
+
+pub struct LegacyRelayedLine {
+    pub route_id: &'static str,
+    /// Heure locale à laquelle la ligne revient au traitement ordinaire.
+    pub until: &'static str,
+}
+
+/// Lignes que l'ancien GTFS-RT décrit seul, et qu'on republie telles qu'il les dit, jusqu'à `until`. Le
+/// SAE n'y est plus écouté, et rien n'y est plus jugé : ni voiture, ni girouette, ni mouvement, ni course
+/// non honorée. Un véhicule n'y est surtout plus ramené à la course du jour la plus proche (cf.
+/// `resolve_nearest_run`) : la course annoncée est publiée elle-même, en `NEW` quand le GTFS ne la fait
+/// pas circuler ce jour-là (cf. `relayed_run`).
+///
+/// La F1 : depuis le 2026-12-28, le GTFS n'a qu'une partie de ses courses — 66 le 2026-12-30 —, et
+/// l'ancien GTFS-RT annonce les autres sous l'identifiant qu'elles portent un autre jour : 6 des 9 qu'il
+/// donnait ce jour-là à 10:44 ne circulaient pas au GTFS.
+pub const LEGACY_RELAYED_LINES: &[LegacyRelayedLine] =
+    &[LegacyRelayedLine { route_id: "TCAR:01", until: "2027-01-01T00:00" }];
 /// Écart maximal, en kilomètres, entre les terminus de deux courses pour les tenir pour les mêmes d'un
 /// GTFS à l'autre. Les quais n'y portent pas les mêmes identifiants, seules leurs coordonnées se
 /// comparent — et elles ne coïncident pas au mètre près.

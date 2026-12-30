@@ -27,6 +27,7 @@ use crate::config::{
     PULL_OUT_ATTACHMENT_LEAD, STATE_CACHE_PATH, STOPPED_AT_RADIUS, UNDEPARTED_RADIUS, VEHICLE_MEMORY_DURATION,
     VEHICLE_STALENESS, VERIFICATION_STALENESS, VOITURE_CREW_MEMORY,
 };
+use crate::gtfs_rt::legacy_relay::is_legacy_relayed;
 use crate::gtfs_rt::movement_tracker::{Movement, PositionSource};
 use crate::gtfs_rt::service_history::VehicleObservation;
 use crate::gtfs_rt::source_vehicles::{current_vehicle_records, source_vehicle_id};
@@ -73,12 +74,12 @@ struct Alternative {
 }
 
 /// Ce qui ne change pas d'un véhicule à l'autre au cours d'un relevé.
-struct Round {
-    gtfs: Arc<StaticGtfs>,
+pub(super) struct Round {
+    pub(super) gtfs: Arc<StaticGtfs>,
     // Journées de service auxquelles une course annoncée peut appartenir, calculées une fois pour tout
     // le relevé : le calendrier ne change pas d'un véhicule à l'autre.
-    days: Vec<ServiceDay>,
-    now: i64,
+    pub(super) days: Vec<ServiceDay>,
+    pub(super) now: i64,
 }
 
 impl Round {
@@ -118,7 +119,7 @@ struct Sighting {
 
 /// Le décompte d'un relevé, pour sa ligne de synthèse.
 #[derive(Default)]
-struct Tally {
+pub(super) struct Tally {
     published: usize,
     preferred_positions: usize,
     unresolved_trips: usize,
@@ -149,6 +150,8 @@ struct Tally {
     dropped: usize,
     /// Les véhicules dont la course vient d'être confirmée par la source, ce relevé-ci.
     confirmed: FxHashSet<Id>,
+    /// Les véhicules relayés tels quels de l'ancien GTFS-RT (cf. `LEGACY_RELAYED_LINES`).
+    pub(super) relayed: FxHashSet<Id>,
 }
 
 /// Ce que la règle des voitures décide de la course annoncée.
@@ -206,8 +209,13 @@ impl Producer {
             self.missed_trips.vehicle_updated(latest, now);
         }
 
+        self.relay_legacy_vehicles(&round, &mut tally);
         for record in records {
-            self.receive_vehicle(record, &round, &mut tally);
+            // Sur une ligne relayée, seul compte ce que l'ancien GTFS-RT vient d'en dire.
+            let route_id = record.trip.as_ref().and_then(|trip| trip.route_id.as_deref()).unwrap_or("");
+            if !tally.relayed.contains(&record.vehicle_id) && !is_legacy_relayed(route_id, now) {
+                self.receive_vehicle(record, &round, &mut tally);
+            }
         }
         self.hand_over_silent_vehicles(&round, &mut tally);
         self.hold_pull_outs(&round);
@@ -216,7 +224,7 @@ impl Producer {
         self.persist(now);
 
         println!(
-            "✓ {} positions ({} verified, {} position-only, {} deadheading, {} located by the legacy feed, {legacy_trips} on its trip, {} on the SAE trip, {} unresolved trips, {} stale records, {outdated} older than already seen, {} held at their origin, {} kept on their voiture at a terminus, {} recalibrated on their destination, {} contradicted by their destination, {} attached to their pull-out, {} relayed at a detour terminus, {} never moved, {} motionless, {} awaiting departure, {} on untracked lines, {} never published, {} held by line lock, {} on a trip held by another vehicle, {} awaiting a block change ({} onto an unmanned voiture, {} onto a trip not yet due), {} on a finished trip, {} back on a previous trip, {} handed over at a terminus, {} silent since their handover, {} trips dropped, {} unlocated, {forgotten} forgotten; timeline: {} written in {} ms).",
+            "✓ {} positions ({} verified, {} position-only, {} deadheading, {} located by the legacy feed, {legacy_trips} on its trip, {} on the SAE trip, {} unresolved trips, {} stale records, {outdated} older than already seen, {} held at their origin, {} kept on their voiture at a terminus, {} recalibrated on their destination, {} contradicted by their destination, {} relayed as is from the legacy feed, {} attached to their pull-out, {} relayed at a detour terminus, {} never moved, {} motionless, {} awaiting departure, {} on untracked lines, {} never published, {} held by line lock, {} on a trip held by another vehicle, {} awaiting a block change ({} onto an unmanned voiture, {} onto a trip not yet due), {} on a finished trip, {} back on a previous trip, {} handed over at a terminus, {} silent since their handover, {} trips dropped, {} unlocated, {forgotten} forgotten; timeline: {} written in {} ms).",
             self.registry.publishable(now).count(),
             tally.published,
             tally.refreshed,
@@ -229,6 +237,7 @@ impl Producer {
             tally.kept_on_voiture,
             tally.branch_rescues,
             tally.branch_mismatches,
+            tally.relayed.len(),
             tally.pull_out_attachments,
             tally.detour_relay_claims,
             tally.unproven_vehicles,
@@ -1207,6 +1216,9 @@ impl Producer {
         let now = round.now;
         for assignment in self.registry.assignments(now) {
             let vehicle_id = &assignment.vehicle_id;
+            if tally.relayed.contains(vehicle_id) {
+                continue;
+            }
             let run = ServiceRun { trip_id: assignment.trip_id, date: assignment.date };
             let trip_id = &run.trip_id;
             let confirmed = tally.confirmed.contains(vehicle_id);
@@ -1236,7 +1248,7 @@ impl Producer {
             tally.dropped += 1;
             println!("\t⊘ {vehicle_id:<4}  course {trip_id} retirée : {why}.");
         }
-        for released in self.registry.dedupe(now) {
+        for released in self.registry.dedupe(now, &tally.relayed) {
             tally.dropped += 1;
             println!(
                 "\t⊘ {:<4}  course {} retirée : reprise par {}.",

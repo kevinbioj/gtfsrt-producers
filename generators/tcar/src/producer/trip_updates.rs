@@ -21,6 +21,7 @@ use rustc_hash::FxHashSet;
 use super::run_times::{RunTimes, arrival_time, departure_time, event_time};
 use super::{Producer, is_fresh_feed, run_key};
 use crate::config::{LEGACY_BACKFILLED_STOPS, LEGACY_TAKEOVER_DELAY, REALTIME_LINES, STOP_TIME_RETENTION};
+use crate::gtfs_rt::legacy_relay::{complete_stops, is_legacy_relayed, relayed_run, template_trip};
 use crate::gtfs_rt::missed_trips::{MissedReason, MissedTrip, Verdicts, deviates_from_schedule};
 use crate::gtfs_rt::stop_time_memory::RememberedStopTime;
 use crate::network::HOME_NETWORK;
@@ -63,6 +64,8 @@ struct Intake {
     cancelled_trips: usize,
     unresolved_trips: usize,
     legacy_trips: usize,
+    /// Celles d'une ligne relayée que le GTFS ne fait pas circuler ce jour-là (cf. `LEGACY_RELAYED_LINES`).
+    new_trips: usize,
     discarded_legacy_trips: usize,
 }
 
@@ -100,11 +103,22 @@ impl Producer {
         let mut trips: Vec<SourceTrip> = Vec::new();
         for entity in feed.into_iter().flat_map(|feed| feed.entity) {
             let Some(trip_update) = entity.trip_update else { continue };
+            // Une ligne relayée ne vient que de l'ancien GTFS-RT.
+            if is_legacy_relayed(route_id_of(&trip_update), now) {
+                continue;
+            }
             let id = entity.id.unwrap_or_default();
             trips.push(SourceTrip { network: HOME_NETWORK, id, trip_update, legacy: false });
         }
         for entity in legacy_feed.into_iter().flat_map(|feed| feed.entity) {
-            let converted = entity.trip_update.and_then(|trip_update| self.legacy.trip_update(&trip_update));
+            let converted = entity.trip_update.and_then(|trip_update| {
+                let route_id = format!("{HOME_NETWORK}:{}", route_id_of(&trip_update));
+                if is_legacy_relayed(&route_id, now) {
+                    self.legacy.relayed_trip_update(&route_id, &trip_update)
+                } else {
+                    self.legacy.trip_update(&trip_update)
+                }
+            });
             let Some(trip_update) = converted else {
                 intake.discarded_legacy_trips += 1;
                 continue;
@@ -135,6 +149,7 @@ impl Producer {
                 days: &intake.days,
             },
             cancel_index: &self.disruptions.modification_index.cancel_index,
+            now,
         };
         let evaluation = self.missed_trips.evaluate(&gtfs, &verdicts, healthy, now);
         for trip in &evaluation.detected {
@@ -208,8 +223,16 @@ impl Producer {
         //
         // L'ancien GTFS-RT, lui, se trompe de grille, comme pour les positions : il annonce le dimanche des
         // courses du samedi. On se rabat alors sur la plus proche qui circule (cf. `resolve_nearest_run`).
+        //
+        // Sur une ligne relayée, la course annoncée est publiée elle-même (cf. `LEGACY_RELAYED_LINES`).
         let reference = announced_time(&trip_update).unwrap_or(now);
-        let run = announced_id.as_deref().and_then(|trip_id| {
+        let relayed = (legacy && is_legacy_relayed(route_id_of(&trip_update), now))
+            .then(|| relayed_run(gtfs, &intake.days, announced_id.as_deref()?, reference))
+            .flatten();
+        let is_new = relayed.as_ref().is_some_and(|relayed| !relayed.scheduled);
+        let as_is = relayed.is_some();
+        let run = relayed.map(|relayed| relayed.run).or_else(|| {
+            let trip_id = announced_id.as_deref()?;
             let resolve = if legacy { resolve_nearest_run } else { resolve_service_run };
             resolve(gtfs, &intake.days, trip_id, reference)
         });
@@ -238,6 +261,7 @@ impl Producer {
             }
             intake.legacy_runs.insert(key.clone());
             intake.legacy_trips += 1;
+            intake.new_trips += usize::from(is_new);
         }
 
         if let (Some(announced_id), None) = (&announced_id, &run) {
@@ -255,14 +279,17 @@ impl Producer {
         let schedule = trip_id.as_ref().and_then(|trip_id| gtfs.trip_stop_sequences.get(trip_id));
 
         if let Some(trip) = &mut trip_update.trip {
-            trip.schedule_relationship = Some(TripScheduleRelationship::Scheduled as i32);
+            let relationship = if is_new { TripScheduleRelationship::New } else { TripScheduleRelationship::Scheduled };
+            trip.schedule_relationship = Some(relationship as i32);
             trip.trip_id = trip_id.as_ref().map(Id::to_string);
             let start_time = trip_id.as_ref().and_then(|trip_id| start_time_of(gtfs, trip_id));
             trip.start_time = start_time.or(trip.start_time.take());
             trip.start_date = run.as_ref().map(|run| run.date.to_string());
             // Le flux ne renseigne jamais le sens : sans le GTFS statique, toute course passerait pour un
             // aller et les suppressions déclarées au retour ne s'appliqueraient à rien.
-            trip.direction_id = Some(meta.map_or(0, |meta| meta.direction_id as u32));
+            // Une course relayée que le GTFS ne connaît pas garde celui que l'ancien GTFS-RT lui donne.
+            let announced = trip.direction_id.filter(|_| as_is).unwrap_or(0);
+            trip.direction_id = Some(meta.map_or(announced, |meta| meta.direction_id as u32));
         }
 
         let route_id = trip_update.trip.as_ref().and_then(|trip| trip.route_id.clone()).unwrap_or_default();
@@ -285,7 +312,8 @@ impl Producer {
         }
 
         let home = network == HOME_NETWORK;
-        let realtime = !home || has_source_realtime(gtfs, local_id(&route_id), trip_id.as_deref().unwrap_or(""));
+        let realtime =
+            !home || as_is || has_source_realtime(gtfs, local_id(&route_id), trip_id.as_deref().unwrap_or(""));
 
         // Le départ annoncé pour la course, avant que les suppressions d'arrêt ne remanient l'horaire.
         // Les lignes sans vrai temps réel n'y ont pas droit : la source y rebadge l'horaire théorique,
@@ -326,8 +354,12 @@ impl Producer {
                 if legacy || now - updated_at <= LEGACY_TAKEOVER_DELAY {
                     self.remember_stop_times(key, &trip_update, &run.trip_id, midnight);
                 }
-                let nearby = if legacy { LEGACY_BACKFILLED_STOPS } else { 0 };
-                self.backfill_stops(key, &mut trip_update, &run.trip_id, midnight, now, nearby);
+                if as_is {
+                    self.complete_relayed_trip(key, &mut trip_update, &run.trip_id, midnight);
+                } else {
+                    let nearby = if legacy { LEGACY_BACKFILLED_STOPS } else { 0 };
+                    self.backfill_stops(key, &mut trip_update, &run.trip_id, midnight, now, nearby);
+                }
             }
         }
 
@@ -492,6 +524,31 @@ impl Producer {
         trip_update.stop_time_update = backfilled;
     }
 
+    /// Rend à une course relayée tous les arrêts de son parcours (cf. `complete_stops`) : l'ancien GTFS-RT
+    /// tait ceux qu'elle a desservis, et souvent les derniers. Celle que le GTFS ne décrit pas prend pour
+    /// modèle une course de sa ligne et de son sens (cf. `template_trip`), dont elle adopte les rangs.
+    fn complete_relayed_trip(&self, run: &str, trip_update: &mut TripUpdate, trip_id: &str, midnight: i64) {
+        let gtfs = &*self.disruptions.gtfs;
+        let mut template_id = trip_id;
+        if gtfs.trip_stop_sequences.get(trip_id).is_none() {
+            let direction_id = trip_update.trip.as_ref().and_then(|trip| trip.direction_id).unwrap_or(0);
+            let around = announced_time(trip_update).map(|time| time - midnight);
+            let template = template_trip(gtfs, route_id_of(trip_update), direction_id.into(), around);
+            let Some(template) = template else { return };
+            template_id = template;
+            rebase_stops(gtfs, trip_update, trip_id, template_id);
+        }
+        let Some(template) = gtfs.trip_stop_sequences.get(template_id) else { return };
+        let announced = std::mem::take(&mut trip_update.stop_time_update);
+        trip_update.stop_time_update = complete_stops(announced, template, |stop| {
+            let known = self.stop_time_memory.recall(run, stop.stop_sequence)?;
+            if known.stop_id != *stop.stop_id {
+                return None;
+            }
+            Some((known.arrival.or(known.departure)?, known.departure.or(known.arrival)?))
+        });
+    }
+
     fn report_trip_updates(&self, intake: &Intake, rebuilt: usize, paused: &str) {
         let missed = self.missed_trips.counts(&self.disruptions.gtfs, intake.now);
         let sources: Vec<String> =
@@ -501,7 +558,7 @@ impl Producer {
             count => format!("{before}{count} {after}"),
         };
         println!(
-            "✓ {} trip updates ({} from sources; {} realtime, {} source without realtime, {} source cancelled, {rebuilt} rebuilt from schedule, {} departures announced, {} unresolved trips, {} relayed from the legacy feed, {} legacy trips discarded, {} missed ({} in progress{}{}){}{}{paused}).",
+            "✓ {} trip updates ({} from sources; {} realtime, {} source without realtime, {} source cancelled, {rebuilt} rebuilt from schedule, {} departures announced, {} unresolved trips, {} relayed from the legacy feed ({} new), {} legacy trips discarded, {} missed ({} in progress{}{}){}{}{paused}).",
             self.trip_updates.len(),
             sources.join(", "),
             intake.realtime_trips,
@@ -510,6 +567,7 @@ impl Producer {
             self.trip_departures.len(),
             intake.unresolved_trips,
             intake.legacy_trips,
+            intake.new_trips,
             intake.discarded_legacy_trips,
             missed.cancelled,
             missed.ongoing,
@@ -527,6 +585,7 @@ impl Producer {
 struct SourceVerdicts<'a> {
     times: RunTimes<'a>,
     cancel_index: &'a CancelIndex,
+    now: i64,
 }
 
 impl Verdicts for SourceVerdicts<'_> {
@@ -544,9 +603,13 @@ impl Verdicts for SourceVerdicts<'_> {
         has_source_realtime(gtfs, line_id, trip_id) && !is_cancelled(self.cancel_index, gtfs, trip_id, midnight)
     }
 
-    // Une course sous-traitée à TNI n'est jamais jugée, et un constat déjà fait sur elle tombe.
+    // Une course sous-traitée à TNI n'est jamais jugée, et un constat déjà fait sur elle tombe. De même sur
+    // une ligne relayée : son véhicule y roule sous la course d'un autre jour, et la sienne passerait à tort
+    // pour orpheline, les suivantes de sa voiture avec elle.
     fn exempt(&self, trip_id: &str, _midnight: i64) -> bool {
-        is_tni_block(self.times.gtfs, trip_id)
+        let gtfs = self.times.gtfs;
+        is_tni_block(gtfs, trip_id)
+            || gtfs.trips.get(trip_id).is_some_and(|meta| is_legacy_relayed(&meta.route_id, self.now))
     }
 }
 
@@ -563,6 +626,10 @@ pub(super) fn has_source_realtime(gtfs: &StaticGtfs, line_id: &str, trip_id: &st
 /// ses suppressions d'arrêt (cf. `has_source_realtime`), et n'est jamais constatée non honorée.
 fn is_tni_block(gtfs: &StaticGtfs, trip_id: &str) -> bool {
     gtfs.trips.get(trip_id).is_some_and(|meta| meta.block_id.starts_with("TNI:"))
+}
+
+fn route_id_of(trip_update: &TripUpdate) -> &str {
+    trip_update.trip.as_ref().and_then(|trip| trip.route_id.as_deref()).unwrap_or("")
 }
 
 fn trip_id_of(trip_update: &TripUpdate) -> Option<&str> {

@@ -825,6 +825,7 @@ dependencies = [
  "futures-util",
  "gtfsrt-common",
  "gtfsrt-disruptions",
+ "jiff",
  "prost",
  "regex",
  "reqwest",
@@ -832,7 +833,9 @@ dependencies = [
  "rustc-hash",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
+ "zip",
 ]
 
 [[package]]

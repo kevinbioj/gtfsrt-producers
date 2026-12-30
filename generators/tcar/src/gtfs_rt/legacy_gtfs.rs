@@ -45,6 +45,8 @@ struct LegacyMeta {
 pub struct LegacyTrips {
     trips: FxHashMap<Id, LegacyMeta>,
     arrivals: ArrivalTimes,
+    /// `stop_code` → coordonnées de l'arrêt : c'est par lui que l'ancien GTFS-RT désigne ses arrêts.
+    stop_codes: FxHashMap<String, Coordinates>,
 }
 
 impl LegacyTrips {
@@ -201,6 +203,93 @@ impl LegacyMatcher {
             ..Default::default()
         })
     }
+
+    /// La course publiée sous laquelle relayer celle qu'une ligne de `LEGACY_RELAYED_LINES` annonce : son
+    /// équivalent, arrêt pour arrêt (cf. `match_trip`), sinon elle-même. Si le GTFS publié donne déjà son
+    /// identifiant à une autre course, elle en prend un à elle, pour ne pas passer pour celle-là.
+    pub fn relayed_trip_id(&self, legacy_id: &str) -> Id {
+        if let Some(matched) = self.counterpart(legacy_id) {
+            return matched;
+        }
+        let homonym = format!("{HOME_NETWORK}:{legacy_id}");
+        let taken = self.trips.contains(legacy_id) && self.gtfs.trips.contains_key(homonym.as_str());
+        if taken { format!("{HOME_NETWORK}:NEW-{legacy_id}").into() } else { homonym.into() }
+    }
+
+    /// L'équivalent publié de la course, à condition qu'elle ait autant d'arrêts : le rang les y situe alors.
+    fn counterpart(&self, legacy_id: &str) -> Option<Id> {
+        let stops = self.trips.get(legacy_id)?.stop_sequences.len();
+        let matched = self.match_trip(legacy_id)?;
+        let schedule = self.gtfs.trip_stop_sequences.get(&matched)?;
+        (schedule.len() == stops).then_some(matched)
+    }
+
+    /// Un trip update d'une ligne relayée. À la différence de `trip_update`, une course sans équivalent au
+    /// GTFS publié n'est pas écartée : ses arrêts se retrouvent alors par leur emplacement (cf.
+    /// `relayed_stop`). `None` si aucun ne s'y retrouve.
+    pub fn relayed_trip_update(&self, route_id: &str, trip_update: &TripUpdate) -> Option<TripUpdate> {
+        if let Some(converted) = self.trip_update(trip_update) {
+            return Some(converted);
+        }
+        let trip = trip_update.trip.as_ref()?;
+        let legacy_id = trip.trip_id.as_deref().filter(|id| !id.is_empty())?;
+        let direction_id =
+            self.trips.get(legacy_id).map_or(trip.direction_id.unwrap_or(0).into(), |legacy| legacy.direction_id);
+        let stops = trip_update.stop_time_update.iter().filter_map(|update| {
+            let stop_id = self.stop_near(route_id, direction_id, update.stop_id.as_deref()?)?;
+            Some(StopTimeUpdate { stop_id: Some(stop_id.to_string()), ..update.clone() })
+        });
+        let stop_time_update: Vec<StopTimeUpdate> = stops.collect();
+        if stop_time_update.is_empty() {
+            return None;
+        }
+
+        Some(TripUpdate {
+            trip: Some(TripDescriptor {
+                trip_id: Some(self.relayed_trip_id(legacy_id).to_string()),
+                route_id: Some(route_id.to_owned()),
+                direction_id: Some(direction_id as u32),
+                start_time: trip.start_time.clone(),
+                ..Default::default()
+            }),
+            stop_time_update,
+            timestamp: trip_update.timestamp,
+            ..Default::default()
+        })
+    }
+
+    /// Le rang et le quai publiés de l'arrêt où une ligne relayée situe un véhicule : par son rang sur la
+    /// course équivalente, sinon par son emplacement.
+    pub fn relayed_stop(
+        &self,
+        (route_id, direction_id): (&str, i64),
+        legacy_id: Option<&str>,
+        sequence: Option<u32>,
+        stop_code: Option<&str>,
+    ) -> Option<(Option<u32>, Id)> {
+        let ranked = legacy_id.and_then(|legacy_id| {
+            let matched = self.counterpart(legacy_id)?;
+            let known = self.trips.get(legacy_id)?.stop_sequences;
+            let position = known.iter().position(|known| i64::from(*known) == i64::from(sequence.unwrap_or(0)))?;
+            let stop = self.gtfs.trip_stop_sequences.get(&matched)?.get(position)?;
+            Some((Some(stop.stop_sequence as u32), stop.stop_id.clone()))
+        });
+        ranked.or_else(|| Some((sequence, self.stop_near(route_id, direction_id, stop_code?)?)))
+    }
+
+    /// Le quai de la ligne et du sens qui se trouve là où l'ancien GTFS place cet arrêt, à
+    /// `LEGACY_TERMINUS_TOLERANCE` près.
+    fn stop_near(&self, route_id: &str, direction_id: i64, stop_code: &str) -> Option<Id> {
+        let at = *self.trips.stop_codes.get(stop_code)?;
+        let served = self.gtfs.route_stop_sequences.get(route_id)?.get(&direction_id)?;
+        served
+            .iter()
+            .flat_map(|sequence| sequence.iter())
+            .filter_map(|stop| Some((haversine(*self.gtfs.stop_coordinates.get(&stop.stop_id)?, at), &stop.stop_id)))
+            .filter(|(distance, _)| *distance <= LEGACY_TERMINUS_TOLERANCE)
+            .min_by(|(left, _), (right, _)| left.total_cmp(right))
+            .map(|(_, stop_id)| stop_id.clone())
+    }
 }
 
 // ---
@@ -248,12 +337,15 @@ pub fn read_legacy_gtfs(mut archive: GtfsArchive) -> Result<LegacyTrips> {
     let mut rows = archive.scan("stops.txt")?;
     ensure!(!rows.is_empty(), "stops.txt is missing");
     let (id, latitude, longitude) = (rows.column("stop_id"), rows.column("stop_lat"), rows.column("stop_lon"));
+    let code = rows.column("stop_code");
+    let mut stop_codes: FxHashMap<String, Coordinates> = FxHashMap::default();
     while rows.advance()? {
         let stop_id = rows.text(id);
         if let (Some(latitude), Some(longitude)) = (rows.decimal(latitude), rows.decimal(longitude))
             && !stop_id.is_empty()
         {
             coordinates.insert(stop_id.to_owned(), Coordinates { latitude, longitude });
+            stop_codes.insert(rows.text(code).to_owned(), Coordinates { latitude, longitude });
         }
     }
     drop(rows);
@@ -304,5 +396,5 @@ pub fn read_legacy_gtfs(mut archive: GtfsArchive) -> Result<LegacyTrips> {
         trips.insert(trip_id.clone(), LegacyMeta { route_id, direction_id, rank, stop_sequences, origin, destination });
     }
     println!("✓ Loaded {} trips from legacy GTFS.", trips.len());
-    Ok(LegacyTrips { trips, arrivals: times.arrivals })
+    Ok(LegacyTrips { trips, arrivals: times.arrivals, stop_codes })
 }

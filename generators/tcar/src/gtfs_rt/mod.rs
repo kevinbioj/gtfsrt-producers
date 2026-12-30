@@ -1,5 +1,6 @@
 pub mod create_feed;
 pub mod legacy_gtfs;
+pub mod legacy_relay;
 pub mod line_locks;
 pub mod missed_trips;
 pub mod movement_tracker;

@@ -18,6 +18,11 @@ pub struct VerifiedVehicle {
     /// son propre GTFS, et non d'après celui qu'on publie (cf. `LegacyMatcher`).
     pub trip_id: Option<Id>,
     pub direction_id: i64,
+    /// Où le flux situe le véhicule sur sa course, dans les termes de son propre GTFS : le rang, le
+    /// `stop_code` du quai et le statut. Seules les lignes relayées s'en servent (cf. `LEGACY_RELAYED_LINES`).
+    pub current_stop_sequence: Option<u32>,
+    pub stop_code: Option<String>,
+    pub current_status: Option<i32>,
 }
 
 /// Un instantané du flux de vérification, un relevé par véhicule. C'est la seule source qui porte la
@@ -81,6 +86,9 @@ pub fn read_verified_vehicles(bytes: &[u8], now_seconds: i64) -> Result<Verified
             route_id: format!("TCAR:{route_id}").into(),
             trip_id: filled(trip.trip_id).map(Id::from),
             direction_id: trip.direction_id.unwrap_or(0).into(),
+            current_stop_sequence: vehicle.current_stop_sequence,
+            stop_code: filled(vehicle.stop_id),
+            current_status: vehicle.current_status,
         };
         vehicles.insert(id.into(), verified);
     }
