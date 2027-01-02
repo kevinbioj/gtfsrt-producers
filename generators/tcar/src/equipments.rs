@@ -34,6 +34,7 @@ pub enum OutageCause {
 struct Station {
     id: &'static str,
     name: &'static str,
+    name_in_titles: &'static str,
     platform_to_braque: &'static str,
     platform_to_boulingrin: &'static str,
     elevator_fallback: &'static str,
@@ -48,6 +49,7 @@ enum Platforms {
 
 struct KnownEquipment {
     code: &'static str,
+    former_code: Option<&'static str>,
     kind: EquipmentType,
     station: &'static Station,
     platforms: Platforms,
@@ -61,12 +63,17 @@ const fn known(
     platforms: Platforms,
     name: &'static str,
 ) -> KnownEquipment {
-    KnownEquipment { code, kind, station, platforms, name }
+    KnownEquipment { code, former_code: None, kind, station, platforms, name }
+}
+
+const fn renamed(former_code: &'static str, equipment: KnownEquipment) -> KnownEquipment {
+    KnownEquipment { former_code: Some(former_code), ..equipment }
 }
 
 const BEAUVOISINE: Station = Station {
     id: "TCAR:ST:BEAUV",
     name: "Beauvoisine",
+    name_in_titles: "beauvoisine",
     platform_to_braque: "TCAR:BEAUV0",
     platform_to_boulingrin: "TCAR:BEAUV1",
     elevator_fallback: "Nous vous invitons à emprunter le métro aux stations Boulingrin ou Gare-Rue Verte.",
@@ -74,6 +81,7 @@ const BEAUVOISINE: Station = Station {
 const GARE_RUE_VERTE: Station = Station {
     id: "TCAR:ST:GAREV",
     name: "Gare-Rue Verte",
+    name_in_titles: "gare rue verte",
     platform_to_braque: "TCAR:GAREV0",
     platform_to_boulingrin: "TCAR:GAREV1",
     elevator_fallback: "Nous vous invitons à emprunter le métro aux stations Palais de Justice - Gisèle Halimi ou Beauvoisine.",
@@ -81,6 +89,7 @@ const GARE_RUE_VERTE: Station = Station {
 const PALAIS_DE_JUSTICE: Station = Station {
     id: "TCAR:ST:JUSTI",
     name: "Palais de Justice - Gisèle Halimi",
+    name_in_titles: "palais de justice",
     platform_to_braque: "TCAR:JUSTI0",
     platform_to_boulingrin: "TCAR:JUSTI1",
     elevator_fallback: "Nous vous invitons à emprunter le métro aux stations Théâtre des Arts ou Gare-Rue Verte.",
@@ -88,6 +97,7 @@ const PALAIS_DE_JUSTICE: Station = Station {
 const THEATRE_DES_ARTS: Station = Station {
     id: "TCAR:ST:TARTS",
     name: "Théâtre des Arts",
+    name_in_titles: "theatre des arts",
     platform_to_braque: "TCAR:TARTS0",
     platform_to_boulingrin: "TCAR:TARTS1",
     elevator_fallback: "Nous vous invitons à emprunter le métro aux stations Joffre-Mutualité ou Palais de Justice - Gisèle Halimi.",
@@ -95,6 +105,7 @@ const THEATRE_DES_ARTS: Station = Station {
 const JOFFRE_MUTUALITE: Station = Station {
     id: "TCAR:ST:JOFFR",
     name: "Joffre-Mutualité",
+    name_in_titles: "joffre mutualite",
     platform_to_braque: "TCAR:JOFFR0",
     platform_to_boulingrin: "TCAR:JOFFR1",
     elevator_fallback: "Nous vous invitons à emprunter le métro aux stations Saint-Sever ou Théâtre des Arts.",
@@ -103,15 +114,18 @@ const JOFFRE_MUTUALITE: Station = Station {
 const EQUIPMENTS: &[KnownEquipment] = &[
     known("EU365", Elevator, &BEAUVOISINE, Both, "Extérieur"),
     known("EK653", Elevator, &BEAUVOISINE, ToBoulingrin, "Quai direction Boulingrin"),
-    known("1CMQ8", Elevator, &GARE_RUE_VERTE, Both, "Extérieur"),
+    known("EK654", Elevator, &BEAUVOISINE, ToBraque, "Quai direction Georges Braque / Technopôle"),
+    renamed("EK649", known("1CMQ8", Elevator, &GARE_RUE_VERTE, Both, "Extérieur")),
     known("EK647", Elevator, &GARE_RUE_VERTE, ToBoulingrin, "Quai direction Boulingrin"),
-    known("1CMQ7", Elevator, &GARE_RUE_VERTE, ToBraque, "Quai direction Georges Braque / Technopôle"),
+    renamed("EK648", known("1CMQ7", Elevator, &GARE_RUE_VERTE, ToBraque, "Quai direction Georges Braque / Technopôle")),
     known("EK643", Escalator, &GARE_RUE_VERTE, ToBoulingrin, "Montée depuis le quai direction Boulingrin"),
     known("EK644", Escalator, &GARE_RUE_VERTE, ToBraque, "Montée depuis le quai direction Georges Braque / Technopôle"),
     known("EK645", Escalator, &GARE_RUE_VERTE, ToBoulingrin, "Descente vers le quai direction Boulingrin"),
     known("EK646", Escalator, &GARE_RUE_VERTE, ToBraque, "Descente vers le quai direction Georges Braque / Technopôle"),
     known("ER036", Escalator, &GARE_RUE_VERTE, Both, "Montée vers le hall de la gare"),
     known("HT136", Elevator, &PALAIS_DE_JUSTICE, Both, "Extérieur"),
+    known("HT135", Elevator, &PALAIS_DE_JUSTICE, ToBoulingrin, "Quai direction Boulingrin"),
+    known("HT134", Elevator, &PALAIS_DE_JUSTICE, ToBraque, "Quai direction Georges Braque / Technopôle"),
     known("FC242", Escalator, &PALAIS_DE_JUSTICE, Both, "Montée depuis la mezzanine"),
     known("FC243", Escalator, &PALAIS_DE_JUSTICE, Both, "Descente vers la mezzanine"),
     known(
@@ -123,10 +137,16 @@ const EQUIPMENTS: &[KnownEquipment] = &[
     ),
     known("FC245", Escalator, &PALAIS_DE_JUSTICE, ToBoulingrin, "Montée depuis le quai direction Boulingrin"),
     known("RW643", Escalator, &PALAIS_DE_JUSTICE, Both, "Montée vers la place Foch"),
-    known("1CMR4", Elevator, &THEATRE_DES_ARTS, ToBoulingrin, "Quai direction Boulingrin"),
-    known("1CMR3", Elevator, &THEATRE_DES_ARTS, ToBraque, "Quai direction Georges Braque / Technopôle"),
-    known("1CMR5", Elevator, &JOFFRE_MUTUALITE, ToBoulingrin, "Quai direction Boulingrin"),
-    known("1CMR6", Elevator, &JOFFRE_MUTUALITE, ToBraque, "Quai direction Georges Braque / Technopôle"),
+    renamed("EK651", known("1CMR4", Elevator, &THEATRE_DES_ARTS, ToBoulingrin, "Quai direction Boulingrin")),
+    renamed(
+        "EK652",
+        known("1CMR3", Elevator, &THEATRE_DES_ARTS, ToBraque, "Quai direction Georges Braque / Technopôle"),
+    ),
+    renamed("FB791", known("1CMR5", Elevator, &JOFFRE_MUTUALITE, ToBoulingrin, "Quai direction Boulingrin")),
+    renamed(
+        "FB792",
+        known("1CMR6", Elevator, &JOFFRE_MUTUALITE, ToBraque, "Quai direction Georges Braque / Technopôle"),
+    ),
 ];
 
 #[derive(Debug, Serialize)]
@@ -194,7 +214,8 @@ fn reported_equipments<'a>(alerts: impl Iterator<Item = &'a Alert>, now: i64) ->
             .iter()
             .filter_map(|(alert, title)| {
                 let words: Vec<&str> = title.split(' ').collect();
-                mentions(&words, known).then(|| (Report::of(&words), *alert))
+                let concerned = mentions(&words, known) || (!has_known_code(&words) && describes(title, known));
+                concerned.then(|| (Report::of(&words), *alert))
             })
             .collect();
         let find = |wanted| reports.iter().find(|(report, _)| *report == wanted).map(|(_, alert)| description(alert));
@@ -217,8 +238,7 @@ pub fn unlisted_equipment_titles(alerts: &ServiceAlerts) -> Vec<String> {
 fn is_unlisted(alert: &Alert) -> bool {
     let title = normalized_title(alert);
     let words: Vec<&str> = title.split(' ').collect();
-    words.iter().any(|word| word.starts_with("ascenseur") || word.starts_with("escalator"))
-        && !EQUIPMENTS.iter().any(|known| mentions(&words, known))
+    words.iter().any(|word| word.starts_with("ascenseur") || word.starts_with("escalator")) && !has_known_code(&words)
 }
 
 fn equipment(known: &KnownEquipment, status: EquipmentStatus, description: Option<String>) -> Equipment {
@@ -244,7 +264,24 @@ fn normalized_title(alert: &Alert) -> String {
 }
 
 fn mentions(words: &[&str], known: &KnownEquipment) -> bool {
-    words.iter().any(|word| word.eq_ignore_ascii_case(known.code))
+    let codes = [Some(known.code), known.former_code];
+    codes.into_iter().flatten().any(|code| words.iter().any(|word| word.eq_ignore_ascii_case(code)))
+}
+
+fn has_known_code(words: &[&str]) -> bool {
+    EQUIPMENTS.iter().any(|known| mentions(words, known))
+}
+
+fn describes(title: &str, known: &KnownEquipment) -> bool {
+    let has = |text| title.contains(text);
+    known.kind == Elevator
+        && has("ascenseur")
+        && has(known.station.name_in_titles)
+        && match known.platforms {
+            Both => has("exterieur") && !has(" vers "),
+            ToBraque => has("vers braque") || has("vers georges braque") || has("vers technopole"),
+            ToBoulingrin => has("vers boulingrin"),
+        }
 }
 
 fn description(alert: &Alert) -> Option<String> {
@@ -284,8 +321,9 @@ mod tests {
 
     #[test]
     fn codes_are_unique() {
-        let codes: FxHashSet<&str> = EQUIPMENTS.iter().map(|known| known.code).collect();
-        assert_eq!(codes.len(), EQUIPMENTS.len());
+        let codes: Vec<&str> =
+            EQUIPMENTS.iter().flat_map(|known| [Some(known.code), known.former_code]).flatten().collect();
+        assert_eq!(codes.iter().collect::<FxHashSet<_>>().len(), codes.len());
     }
 
     #[test]
@@ -297,6 +335,50 @@ mod tests {
         assert_eq!(status(&alerts, "1CMR3").0, EquipmentStatus::OutOfService);
         assert_eq!(status(&alerts, "EK645").0, EquipmentStatus::OutOfService);
         assert_eq!(status(&alerts, "1CMR4"), (EquipmentStatus::InService, None));
+    }
+
+    fn outages(title: &str) -> Vec<&'static str> {
+        let equipments = reported_equipments(std::iter::once(&alert(title)), NOW);
+        let broken = equipments.iter().filter(|equipment| equipment.status == EquipmentStatus::OutOfService);
+        broken.map(|equipment| equipment.id).collect()
+    }
+
+    #[test]
+    fn former_codes_still_designate_their_elevator() {
+        assert_eq!(outages("INFO ASCENSEURS JOFFRE-MUTUALITE VERS BOULINGRIN HS (FB791)"), ["1CMR5"]);
+        assert_eq!(outages("INFO ASCENSEURS GARE RUE VERTE EXTERIEUR HS (EK649)"), ["1CMQ8"]);
+    }
+
+    #[test]
+    fn an_elevator_with_an_unknown_code_is_found_by_its_station_and_direction() {
+        assert_eq!(outages("INFO ASCENSEURS PALAIS DE JUSTICE EXTERIEUR HS (1CMZ9)"), ["HT136"]);
+        assert_eq!(outages("INFO ASCENSEURS BEAUVOISINE VERS BRAQUE/TECHNOPOLE HS (1CMZ9)"), ["EK654"]);
+        assert_eq!(outages("INFO ASCENSEURS PALAIS DE JUSTICE VERS  BOULINGRIN HS"), ["HT135"]);
+        assert!(outages("INFO ASCENSEURS PALAIS DE JUSTICE VERS BOULINGRIN OK (1CMZ9)").is_empty());
+        assert!(outages("INFO ESCALATORS PALAIS DE JUSTICE MONTANT VERS BOULINGRIN (ZZ999)").is_empty());
+        assert!(outages("Ascenseur indisponible et service de portage").is_empty());
+    }
+
+    #[test]
+    fn a_known_code_wins_over_the_wording_of_the_title() {
+        assert_eq!(outages("INFO ASCENSEURS BEAUVOISINE VERS BOULINGRIN HS (EK654)"), ["EK654"]);
+    }
+
+    #[test]
+    fn the_wording_of_every_elevator_title_matches_its_code() {
+        for (title, code) in [
+            ("INFO ASCENSEURS BEAUVOISINE VERS BOULINGRIN HS", "EK653"),
+            ("INFO ASCENSEURS GARE RUE VERTE EXTERIEUR HS", "1CMQ8"),
+            ("INFO ASCENSEURS GARE RUE VERTE VERS BOULINGRIN HS", "EK647"),
+            ("INFO ASCENSEURS GARE RUE VERTE VERS BRAQUE/TECHNOPOLE HS", "1CMQ7"),
+            ("INFO ASCENSEURS PALAIS DE JUSTICE EXTERIEUR HS", "HT136"),
+            ("INFO ASCENSEURS THEATRE DES ARTS VERS BOULINGRIN HS", "1CMR4"),
+            ("INFO ASCENSEURS THEATRE DES ARTS VERS BRAQUE/TECHNOPOLE HS", "1CMR3"),
+            ("INFO ASCENSEURS JOFFRE-MUTUALITE VERS BOULINGRIN HS", "1CMR5"),
+            ("INFO ASCENSEURS JOFFRE-MUTUALITE VERS BRAQUE/TECHNOPOLE HS", "1CMR6"),
+        ] {
+            assert_eq!(outages(title), [code]);
+        }
     }
 
     #[test]
@@ -370,9 +452,10 @@ mod tests {
 
     #[test]
     fn equipments_missing_from_the_inventory_are_noticed() {
-        assert!(is_unlisted(&alert("INFO ASCENSEURS JOFFRE-MUTUALITE VERS BOULINGRIN HS (FB791)")));
+        assert!(is_unlisted(&alert("INFO ASCENSEURS PALAIS DE JUSTICE EXTERIEUR HS (1CMZ9)")));
         assert!(is_unlisted(&alert("Coupure d'électricité, les escalators sont actuellement indisponibles")));
         assert!(!is_unlisted(&alert("INFO ASCENSEURS JOFFRE-MUTUALITE VERS BOULINGRIN HS (1CMR5)")));
+        assert!(!is_unlisted(&alert("INFO ASCENSEURS JOFFRE-MUTUALITE VERS BOULINGRIN HS (FB791)")));
         assert!(!is_unlisted(&alert("15 : arrêt Martainville déplacé")));
     }
 }
