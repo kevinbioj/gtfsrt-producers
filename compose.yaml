@@ -321,3 +321,18 @@ services:
       - ./data/nomad3d:/app/data
     restart: unless-stopped
     logging: *logging
+
+  star:
+    image: ghcr.io/kevinbioj/gtfsrt-star:${STAR_TAG:-local}
+    build:
+      context: .
+      args:
+        GENERATOR: star
+    container_name: gtfsrt-star
+    user: "1001:1001"
+    environment:
+      - TZ=Europe/Paris
+    ports:
+      - "127.0.0.1:50023:3000"
+    restart: unless-stopped
+    logging: *logging

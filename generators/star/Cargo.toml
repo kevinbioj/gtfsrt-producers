@@ -1,0 +1,17 @@
+[package]
+name = "gtfsrt-star"
+description = "GTFS-RT data producer for the metro of STAR (Rennes, France)"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+gtfsrt-common = { workspace = true, features = ["gtfs"] }
+jiff.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

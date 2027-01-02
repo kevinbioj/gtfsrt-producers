@@ -802,6 +802,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "gtfsrt-star"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "gtfsrt-common",
+ "jiff",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "gtfsrt-tango"
 version = "0.3.0"
 dependencies = [

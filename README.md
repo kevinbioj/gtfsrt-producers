@@ -11,6 +11,7 @@ Les générateurs GTFS-RT de Bus Tracker, en Rust.
 | `lia` | 50002 | facultatives |
 | `limoges` | 50019 | |
 | `nomad3d` | 50022 | facultatives, dont `BOUBET_API_KEY` |
+| `star` (métro) | 50023 | |
 | `tango` | 50009 | facultatives |
 | `tcar` | 50001 | facultatives, dont `ANTHROPIC_API_KEY` et l'accès à `/admin` |
 | `tcl` | 50008 | `API_CREDENTIALS` (obligatoire) |
