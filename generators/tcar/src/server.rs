@@ -2,15 +2,17 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use axum::Router;
 use axum::body::Body;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, Method, Response, StatusCode};
 use axum::routing::get;
+use axum::{Json, Router};
 use gtfsrt_common::feed::Format;
 use gtfsrt_common::rate_limit::limited;
+use gtfsrt_disruptions::utils::time::now_seconds;
 
 use crate::app::App;
+use crate::equipments::{EquipmentStatuses, equipment_statuses};
 use crate::gtfs_rt::create_feed::{Entity, respond};
 use crate::network::HOME_NETWORK;
 use crate::producer::{ALL_NETWORKS, Producer};
@@ -22,15 +24,16 @@ use crate::producer::{ALL_NETWORKS, Producer};
 /// d'emblée un quota taillé pour des consommateurs de feed. Sa clé est de surcroît l'en-tête que pose
 /// Cloudflare : en accès direct, tous les clients la partageraient.
 pub fn public_routes(app: Arc<App>) -> Router {
-    use Format::{Json, Protobuf};
+    use Format::Protobuf;
     let router = Router::new()
         .route("/", get(feed))
         .route("/vehicle-positions", get(|app, request| vehicle_positions(app, Protobuf, request)))
-        .route("/vehicle-positions.json", get(|app, request| vehicle_positions(app, Json, request)))
+        .route("/vehicle-positions.json", get(|app, request| vehicle_positions(app, Format::Json, request)))
         .route("/trip-updates", get(|app, request| trip_updates(app, Protobuf, request)))
-        .route("/trip-updates.json", get(|app, request| trip_updates(app, Json, request)))
+        .route("/trip-updates.json", get(|app, request| trip_updates(app, Format::Json, request)))
         .route("/service-alerts", get(|app, request| service_alerts(app, Protobuf, request)))
-        .route("/service-alerts.json", get(|app, request| service_alerts(app, Json, request)))
+        .route("/service-alerts.json", get(|app, request| service_alerts(app, Format::Json, request)))
+        .route("/equipments.json", get(equipments))
         .with_state(app)
         .fallback(async || (StatusCode::NOT_FOUND, "404 Not Found"));
     limited(router)
@@ -112,6 +115,10 @@ async fn service_alerts(
     let producer = app.producer();
     let modified_at = producer.modified_at("service-alerts", &networks);
     respond(&method, &headers, format, modified_at, || alert_entities(&producer, &networks).collect())
+}
+
+async fn equipments(State(app): State<Arc<App>>) -> Json<EquipmentStatuses> {
+    Json(equipment_statuses(&app.producer().disruptions.alerts, now_seconds()))
 }
 
 /// Tout le feed d'un tenant, en protobuf, ou en JSON avec `?format=json`.

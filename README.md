@@ -34,6 +34,10 @@ cargo run --release -p gtfsrt-hawk -- vitre      # depuis generators/hawk, pour 
 docker compose up --build chartres
 ```
 
+`tcar` publie aussi l'état des ascenseurs et escalators du métro sur `/equipments.json`, d'après le code que portent les
+titres des infos trafic. L'inventaire est dans `generators/tcar/src/equipments.rs` ; une alerte sans code connu est
+signalée dans les logs.
+
 L'interface d'administration est commune, dans `crates/disruptions/web` :
 
 ```sh

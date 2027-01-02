@@ -1,6 +1,7 @@
 pub mod admin;
 pub mod app;
 pub mod config;
+pub mod equipments;
 pub mod gtfs_rt;
 pub mod http;
 pub mod network;

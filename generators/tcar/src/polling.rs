@@ -1,4 +1,5 @@
 //! Les relevés : ce qui va chercher les sources, et à quel rythme.
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -26,6 +27,7 @@ use crate::config::{
     TRIP_UPDATES_URL, VEHICLE_MONITORING_INTERVAL, VEHICLE_MONITORING_URL, VEHICLE_POSITIONS_INTERVAL,
     VEHICLE_POSITIONS_URL, VEHICLES_INTERVAL, VEHICLES_URL, VERIFICATION_FEED_INTERVAL, VERIFICATION_FEED_URL,
 };
+use crate::equipments::unlisted_equipment_titles;
 use crate::gtfs_rt::legacy_gtfs::{LegacyTrips, read_legacy_gtfs};
 use crate::gtfs_rt::relayed_networks::{RelayContext, fetch_trip_updates, fetch_vehicle_positions};
 use crate::gtfs_rt::vehicle_fleet::load_vehicle_fleet;
@@ -171,6 +173,7 @@ async fn fetch_feed(url: &str, label: &str) -> Option<FeedMessage> {
 
 /// Relève les infos trafic, et les republie sans attendre leur analyse.
 async fn poll_alerts(app: Arc<App>, analysis_wanted: Arc<Notify>) {
+    let mut unlisted_titles = HashSet::new();
     let mut ticks = every(ALERTS_POLL_INTERVAL);
     loop {
         ticks.tick().await;
@@ -193,7 +196,17 @@ async fn poll_alerts(app: Arc<App>, analysis_wanted: Arc<Notify>) {
                     println!("✓ Service alerts unchanged (feed {timestamp}) — re-evaluating periods.");
                 }
                 let alerts = feed.entity.into_iter().filter_map(source_alert);
-                app.producer().receive_alerts(read_alerts(alerts, &gtfs, timestamp));
+                let titles = {
+                    let mut producer = app.producer();
+                    producer.receive_alerts(read_alerts(alerts, &gtfs, timestamp));
+                    unlisted_equipment_titles(&producer.disruptions.alerts)
+                };
+                for title in titles {
+                    if !unlisted_titles.contains(&title) {
+                        eprintln!("✘ Equipment alert without a known code: {title}");
+                        unlisted_titles.insert(title);
+                    }
+                }
                 analysis_wanted.notify_one();
             }
             Err(cause) => eprintln!("✘ Failed to load service alerts! {cause:#}"),
